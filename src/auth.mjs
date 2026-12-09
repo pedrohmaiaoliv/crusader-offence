@@ -1,0 +1,320 @@
+/**
+ * Crusader Offence — Zero-Trust Authentication & Cryptographic Verification
+ *
+ * Supports:
+ * 1. Cloudflare Access JWT (RS256 verified against team JWKS + aud + exp)
+ * 2. Signed HttpOnly Operator Session Cookie (HMAC-SHA256, SameSite=Strict) via OPERATOR_ACCESS_KEY
+ * 3. Red Probe Sensor HMAC-SHA256 Request Signing (anti-replay timestamp + body digest)
+ * 4. Purple Team Service-to-Service Bridge HMAC-SHA256 Signing
+ * 5. Local-only demo mode (ONLY when ENV_MODE === "local-demo" AND explicitly allowed)
+ */
+
+const SESSION_COOKIE_NAME = "crusader_offence_sess";
+const SESSION_TTL_SEC = 12 * 3600; // 12 hours
+const MAX_CLOCK_SKEW_SEC = 90;
+
+const jwksCache = new Map();
+const rateBuckets = new Map();
+
+function b64urlEncode(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bin = "";
+  for (let i = 0; i < arr.length; i += 1) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64urlDecode(str) {
+  const padded = String(str || "").replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(str || "").length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function sha256Hex(text) {
+  const data = new TextEncoder().encode(String(text || ""));
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function timingSafeEqualStr(a, b) {
+  const ha = await sha256Hex(String(a || ""));
+  const hb = await sha256Hex(String(b || ""));
+  if (ha.length !== hb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ha.length; i += 1) {
+    diff |= ha.charCodeAt(i) ^ hb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function hmacSha256B64Url(secret, message) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(message)));
+  return b64urlEncode(new Uint8Array(sig));
+}
+
+export function checkRateLimit(bucketKey, maxPerMinute = 30) {
+  const nowMin = Math.floor(Date.now() / 60000);
+  const entry = rateBuckets.get(bucketKey);
+  if (entry && entry.min === nowMin && entry.count >= maxPerMinute) {
+    return false;
+  }
+  rateBuckets.set(bucketKey, { min: nowMin, count: entry && entry.min === nowMin ? entry.count + 1 : 1 });
+  if (rateBuckets.size > 1000) rateBuckets.clear();
+  return true;
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  for (const part of String(cookieHeader || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+async function fetchJwks(teamDomain) {
+  const cleanDomain = String(teamDomain || "").replace(/^https?:\/\//, "").replace(/\/.*$/, "").trim();
+  if (!cleanDomain) return null;
+  const cached = jwksCache.get(cleanDomain);
+  if (cached && Date.now() - cached.ts < 10 * 60 * 1000) return cached.keys;
+  const res = await fetch(`https://${cleanDomain}/cdn-cgi/access/certs`, { headers: { Accept: "application/json" } });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  jwksCache.set(cleanDomain, { ts: Date.now(), keys });
+  return keys;
+}
+
+export async function verifyCfAccessJwt(token, env) {
+  if (!token || !env?.CF_ACCESS_TEAM_DOMAIN || !env?.CF_ACCESS_AUD) return null;
+  const parts = String(token).split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[0])));
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1])));
+    if (header?.alg !== "RS256") return null;
+
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload?.exp || payload.exp < now - 30) return null;
+    if (payload.nbf && payload.nbf > now + 30) return null;
+
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audList.includes(env.CF_ACCESS_AUD)) return null;
+
+    const keys = await fetchJwks(env.CF_ACCESS_TEAM_DOMAIN);
+    if (!keys || !keys.length) return null;
+    const jwk = keys.find((k) => !header.kid || k.kid === header.kid) || keys[0];
+    if (!jwk) return null;
+
+    const cryptoKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = b64urlDecode(parts[2]);
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, sigBytes, signingInput);
+    if (!valid) return null;
+
+    const email = String(payload.email || payload.sub || "").trim();
+    if (!email) return null;
+    return {
+      authenticated: true,
+      auth_mode: "cf_access_sso",
+      email,
+      subject_id: email,
+      role: "red_team_lead",
+      mfa_verified: true,
+      logout_url: "/cdn-cgi/access/logout",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function createOperatorSessionCookie(actor, secret, isHttps = true) {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    sub: actor.subject_id || "operator",
+    email: actor.email || "operator@crusader-offence.local",
+    role: actor.role || "red_team_lead",
+    mfa: true,
+    iat: now,
+    exp: now + SESSION_TTL_SEC,
+  };
+  const encoded = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = await hmacSha256B64Url(secret, `sess.v1.${encoded}`);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encoded}.${sig}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${SESSION_TTL_SEC}`,
+  ];
+  if (isHttps) attrs.push("Secure");
+  return attrs.join("; ");
+}
+
+export function clearOperatorSessionCookie(isHttps = true) {
+  const attrs = [`${SESSION_COOKIE_NAME}=`, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"];
+  if (isHttps) attrs.push("Secure");
+  return attrs.join("; ");
+}
+
+export async function verifyOperatorSession(request, env) {
+  const secret = env?.OPERATOR_ACCESS_KEY;
+  if (!secret || secret.length < 16) return null;
+
+  // 1. Check Authorization: Bearer <OPERATOR_ACCESS_KEY>
+  const authHdr = request.headers.get("Authorization") || "";
+  if (authHdr.startsWith("Bearer ")) {
+    const token = authHdr.slice(7).trim();
+    if (token && (await timingSafeEqualStr(token, secret))) {
+      return {
+        authenticated: true,
+        auth_mode: "operator_api_key",
+        email: "operator@crusader-offence",
+        subject_id: "operator-api",
+        role: "red_team_lead",
+        mfa_verified: true,
+        logout_url: null,
+      };
+    }
+  }
+
+  // 2. Check signed HttpOnly cookie
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const raw = cookies[SESSION_COOKIE_NAME];
+  if (!raw || !raw.includes(".")) return null;
+  const [encoded, sig] = raw.split(".", 2);
+  if (!encoded || !sig) return null;
+  const expected = await hmacSha256B64Url(secret, `sess.v1.${encoded}`);
+  if (!(await timingSafeEqualStr(sig, expected))) return null;
+
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(encoded)));
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload?.exp || payload.exp < now) return null;
+    return {
+      authenticated: true,
+      auth_mode: "operator_session",
+      email: String(payload.email || "operator@crusader-offence"),
+      subject_id: String(payload.sub || "operator"),
+      role: String(payload.role || "red_team_lead"),
+      mfa_verified: Boolean(payload.mfa),
+      logout_url: "/api/v1/auth/logout",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveActor(request, env) {
+  // 1. Cryptographically verified Cloudflare Access JWT (NEVER trust raw email header alone!)
+  const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (jwt) {
+    const cfActor = await verifyCfAccessJwt(jwt, env);
+    if (cfActor) return cfActor;
+  }
+
+  // 2. Cryptographically signed Operator Session Cookie or Bearer Key
+  const opActor = await verifyOperatorSession(request, env);
+  if (opActor) return opActor;
+
+  // 3. Explicit local-demo mode (ONLY when ENV_MODE is explicitly "local-demo" — NEVER default!)
+  if (env?.ENV_MODE === "local-demo") {
+    const demoHdr = request.headers.get("X-Crusader-Demo-Actor");
+    if (demoHdr) {
+      const [role, subject] = demoHdr.includes(":") ? demoHdr.split(":", 2) : ["red_team", demoHdr];
+      return {
+        authenticated: true,
+        auth_mode: "demo_local",
+        email: `${subject}@crusader-offence.local`,
+        subject_id: subject,
+        role,
+        mfa_verified: request.headers.get("X-Crusader-Demo-MFA") !== "false",
+        logout_url: null,
+      };
+    }
+  }
+
+  return {
+    authenticated: false,
+    auth_mode: "unauthenticated",
+    email: null,
+    subject_id: "anonymous",
+    role: "anonymous",
+    mfa_verified: false,
+    logout_url: null,
+  };
+}
+
+export async function signProbeHeaders(probeId, method, pathname, bodyText, secret) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const bodyHash = await sha256Hex(bodyText || "");
+  const sig = await hmacSha256B64Url(secret, `probe.v1.${probeId}.${ts}.${method.toUpperCase()}.${pathname}.${bodyHash}`);
+  return {
+    "X-Crusader-Probe-Id": probeId,
+    "X-Crusader-Probe-Ts": ts,
+    "X-Crusader-Probe-Sig": sig,
+  };
+}
+
+export async function verifyProbeRequest(request, pathname, bodyText, env) {
+  const secret = env?.PROBE_HMAC_SECRET;
+  const probeId = String(request.headers.get("X-Crusader-Probe-Id") || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+  const tsRaw = request.headers.get("X-Crusader-Probe-Ts");
+  const sig = request.headers.get("X-Crusader-Probe-Sig");
+
+  if (!secret || secret.length < 16) return null;
+  if (!probeId || !tsRaw || !sig) return null;
+
+  const ts = Number(tsRaw);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(ts) || Math.abs(now - ts) > MAX_CLOCK_SKEW_SEC) return null;
+
+  const bodyHash = await sha256Hex(bodyText || "");
+  const expected = await hmacSha256B64Url(
+    secret,
+    `probe.v1.${probeId}.${tsRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
+  );
+  if (!(await timingSafeEqualStr(sig, expected))) return null;
+
+  return {
+    authenticated: true,
+    auth_mode: "probe_hmac",
+    probe_id: probeId,
+    subject_id: probeId,
+    role: "red_probe",
+    mfa_verified: true,
+  };
+}
+
+export async function signPurpleBridgeHeaders(actor, bodyText, secret) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sub = String(actor?.subject_id || actor?.email || "red_team").replace(/[^a-zA-Z0-9._@:-]/g, "").slice(0, 64);
+  const role = "soc_lead";
+  const bodyHash = await sha256Hex(bodyText || "");
+  const sig = await hmacSha256B64Url(secret, `bridge.v1.${role}.${sub}.${ts}.${bodyHash}`);
+  return {
+    "Content-Type": "application/json",
+    "X-Crusader-Bridge-Actor": `${role}:${sub}`,
+    "X-Crusader-Bridge-Ts": ts,
+    "X-Crusader-Bridge-Sig": sig,
+  };
+}

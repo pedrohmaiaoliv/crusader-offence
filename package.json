@@ -1,0 +1,17 @@
+{
+  "name": "crusader-offence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/local-server.mjs",
+    "dev": "node scripts/local-server.mjs",
+    "probe": "node scripts/red-probe.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "deploy": "npm run build && cf deploy --prebuilt"
+  }
+}

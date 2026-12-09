@@ -1,0 +1,10 @@
+node_modules/
+.dev.vars
+.env
+.env.*
+.local-data/
+.cloudflare/
+.wrangler/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CRUSADER OFFENCE — Red Team · Pentest Híbrido (Externo + Rede Interna + AppSec)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.2L4.2 5.4V11.3C4.2 16.4 7.5 20.6 12 22C16.5 20.6 19.8 16.4 19.8 11.3V5.4L12 2.2Z' fill='%23120816' stroke='%23fda4af' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M12 6.4V17.4M7.5 10.5H16.5' stroke='%23fda4af' stroke-width='2.2' stroke-linecap='square'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <button id="btn-toggle-sidebar" class="brand-toggle" type="button" title="Clique para recolher ou expandir o menu" aria-expanded="true">
+          <span class="brand-emblem" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M12 2.2L4.2 5.4V11.3C4.2 16.4 7.5 20.6 12 22C16.5 20.6 19.8 16.4 19.8 11.3V5.4L12 2.2Z" fill="#120816" stroke="rgba(244, 63, 94, 0.45)" stroke-width="1.6" stroke-linejoin="round" />
+              <path class="shield-trace" pathLength="100" d="M12 2.2L4.2 5.4V11.3C4.2 16.4 7.5 20.6 12 22C16.5 20.6 19.8 16.4 19.8 11.3V5.4L12 2.2Z" stroke="#ffe4e6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+              <path class="shield-cross" d="M12 6.4V17.4M7.5 10.5H16.5" stroke="#fda4af" stroke-width="2.1" stroke-linecap="square" />
+            </svg>
+          </span>
+          <span class="brand-text"><h1>Crusader Offence</h1></span>
+        </button>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="suite-pill">RED TEAM · PENTEST HÍBRIDO</span>
+      </div>
+
+      <div class="btn-row">
+        <div class="menu-wrap">
+          <button id="btn-suite-switcher" class="ghost" type="button" title="Alternar entre aplicações da Suíte Crusader">⊞ Suíte ▾</button>
+          <div id="suite-menu" class="dropdown-menu" role="menu">
+            <div class="dropdown-head">
+              <div style="font-weight:600;font-size:12.5px;">Suíte Crusader</div>
+              <div class="muted" style="font-size:11.5px;">Blue Team · Red Team · OSINT</div>
+            </div>
+            <a class="dropdown-item" href="https://crusader-soc.crusader-ciber.workers.dev/">
+              <span><span class="app-dot" style="background:#38bdf8;margin-right:8px;"></span><strong>Crusader SOC</strong><div class="muted" style="font-size:11px;margin-left:16px;">Blue Team · SIEM · SOAR · GRC</div></span>
+              <span class="muted">↗</span>
+            </a>
+            <a class="dropdown-item current" href="https://crusader-offence.crusader-ciber.workers.dev/">
+              <span><span class="app-dot" style="background:#f43f5e;margin-right:8px;"></span><strong>Crusader Offence</strong><div class="muted" style="font-size:11px;margin-left:16px;">Red Team · Pentest Híbrido</div></span>
+              <span class="badge sev-critical">Ativo</span>
+            </a>
+            <a class="dropdown-item" href="https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev/" target="_blank" rel="noopener noreferrer">
+              <span><span class="app-dot" style="background:#a855f7;margin-right:8px;"></span><strong>Kingdom of Cyber</strong><div class="muted" style="font-size:11px;margin-left:16px;">Mapa Global OSINT &amp; Notícias</div></span>
+              <span class="muted">↗</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="menu-wrap">
+          <button id="btn-user-menu" class="user-trigger" type="button" title="Conta &amp; Sessão Zero Trust">
+            <span id="user-avatar" class="user-avatar">RT</span>
+            <span id="user-label" style="font-size:12.5px;font-weight:600;">Red Team</span>
+          </button>
+          <div id="user-menu" class="dropdown-menu" role="menu">
+            <div class="dropdown-head">
+              <div id="user-email" style="font-weight:600;font-size:12.5px;">demo-red@crusader-offence.local</div>
+              <div id="user-meta" class="muted mono" style="font-size:11px;">Modo Demo · MFA ativo</div>
+            </div>
+            <label class="field-inline" style="padding:6px 8px;">Perfil:
+              <select id="offence-actor" style="flex:1;">
+                <option value="red_team:demo-red">Red Team Lead</option>
+                <option value="appsec:demo-appsec">AppSec Engineer</option>
+                <option value="purple_team:demo-purple">Purple Team</option>
+              </select>
+            </label>
+            <a id="user-logout-link" class="dropdown-item" href="/cdn-cgi/access/logout" style="display:none;color:#fda4af;">Encerrar Sessão SSO</a>
+            <button id="btn-operator-logout" class="dropdown-item" type="button" style="display:none;color:#fda4af;width:100%;background:none;border:none;cursor:pointer;text-align:left;">🔒 Encerrar Sessão Operador</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="app-shell" class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="nav-group-title">Fases do Pentest</div>
+        <div class="nav-stack">
+          <button type="button" class="nav-item active" data-pane="recon" title="1. Recon Externo (ASM, Subdomínios &amp; DNS)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span class="nav-label">1. Recon Externo &amp; DNS</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="internal" title="2. Rede Interna &amp; Portas (Agente + Nmap/Nuclei)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+            <span class="nav-label">2. Rede Interna &amp; Portas</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="web" title="3. Web DAST, API &amp; Auditoria JWT">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/></svg>
+            <span class="nav-label">3. Web DAST &amp; API/JWT</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="sast" title="4. Código SAST &amp; SCA (OSV.dev + DeepSeek)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span class="nav-label">4. Código SAST &amp; SCA</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="history" title="5. Histórico &amp; Purple Team">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span class="nav-label">5. Histórico &amp; Laudos</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <!-- ==================== 1. RECON EXTERNO (ASM, SUBDOMÍNIOS & DNS) ==================== -->
+      <div id="pane-recon" class="view-pane active">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>1. Reconhecimento Externo &amp; Superfície de Ataque (ASM · DNS · Subdomínios)</h2>
+            <span class="badge sev-critical">crt.sh · DoH · Takeover · GraphQL</span>
+          </div>
+          <div class="btn-row">
+            <input id="recon-domain" class="input" style="flex:1;" type="text" placeholder="Digite o domínio autorizado (ex: crusader-soc.crusader-ciber.workers.dev ou suaempresa.com.br)" />
+            <button id="btn-run-recon" class="primary" type="button">🔍 Rodar Recon Externo</button>
+          </div>
+          <div class="chip-row">
+            <label class="field-inline"><input id="recon-roe" type="checkbox" checked /> Escopo Autorizado (RoE)</label>
+            <label class="field-inline"><input id="recon-subs" type="checkbox" checked /> Descobrir Subdomínios (crt.sh)</label>
+            <label class="field-inline"><input id="recon-graphql" type="checkbox" /> Testar GraphQL Introspection (/graphql)</label>
+          </div>
+          <div id="recon-surface-box" class="card muted mono" style="display:none;"></div>
+        </section>
+      </div>
+
+      <!-- ==================== 2. REDE INTERNA & PORTAS (SCAN /24 LOCAL + CLOUD RED PROBE + NMAP) ==================== -->
+      <div id="pane-internal" class="view-pane">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Varredura de Rede Interna Inteira (/24 · 254 IPs · Portas TCP + Verificação de Protocolo)</h2>
+            <span id="local-scanner-badge" class="badge sev-medium">Verificando modo...</span>
+          </div>
+          <div class="btn-row">
+            <input id="local-scan-target" class="input" style="flex:1;min-width:220px;" type="text" value="127.0.0.1" placeholder="Rede inteira ou IP (ex: 192.168.15.0/24, 192.168.15.1-50, 127.0.0.1)" />
+            <select id="local-scan-profile" aria-label="Perfil de Portas">
+              <option value="fast">Rápido (16 portas críticas)</option>
+              <option value="standard" selected>Padrão (27 portas)</option>
+              <option value="deep">Profundo (34 portas)</option>
+            </select>
+            <input id="local-scan-ports" class="input" style="max-width:190px;" type="text" placeholder="Portas extras (opcional)" />
+            <label class="field-inline"><input id="local-scan-roe" type="checkbox" checked /> Rede Autorizada</label>
+            <button id="btn-local-live-scan" class="primary" type="button">🔍 Escanear Rede Agora</button>
+          </div>
+          <div id="detected-subnets-bar" class="chip-row" style="margin-top:2px;"></div>
+          <div id="probes-status-bar" class="card" style="display:none;padding:10px 12px;">
+            <div class="btn-row" style="justify-content:space-between;">
+              <div>
+                <strong>🛰️ Sensores Red Probe (Nuvem ↔ Rede Interna):</strong>
+                <span id="probes-list-text" class="muted mono" style="margin-left:8px;">Verificando sensores online...</span>
+              </div>
+              <button id="btn-refresh-probes" class="ghost" type="button">↻ Checar Probes</button>
+            </div>
+          </div>
+          <div id="local-scanner-hint" class="muted">
+            Suporta varredura paralela de toda uma sub-rede <code>/24</code> (254 IPs em ~15s) com verificação ativa segura de Redis, Docker API, Elasticsearch, HTTP Title e Banners SSH/FTP.
+          </div>
+        </section>
+
+        <div class="grid-2">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Conectar Red Probe Permanente ou Agente Avulso</h2>
+              <span class="badge sev-info">Passa por NAT · Zero Porta Aberta</span>
+            </div>
+            <p class="muted" style="margin:0;">
+              Para escanear sua rede inteira <strong>direto da nuvem</strong> (estilo Nessus / NodeZero), rode o <strong>Red Probe</strong> 1 vez na rede interna ou use um scanner avulso:
+            </p>
+            <div class="btn-row">
+              <input id="agent-target" class="input" style="max-width:180px;" type="text" value="192.168.15.0/24" placeholder="Sub-rede /24" />
+              <button id="btn-agent-probe" class="primary" type="button">🛰️ Red Probe (Nuvem↔LAN)</button>
+              <button id="btn-agent-win" class="ghost" type="button">Windows PS</button>
+              <button id="btn-agent-lin" class="ghost" type="button">Linux Python /24</button>
+              <button id="btn-agent-copy" class="ghost" type="button">📋 Copiar</button>
+            </div>
+            <pre id="agent-script-box" class="box mono" style="max-height:190px;">Clique em 'Red Probe (Nuvem↔LAN)' para conectar sua rede interna permanentemente ao Crusader Offence na nuvem, ou gere o scanner PowerShell/Python.</pre>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Importar Nmap XML / Nuclei JSON (ou Lab Interno)</h2>
+              <button id="btn-internal-sample" class="ai-btn" type="button">⚡ Testar Lab Rede Interna (Nmap)</button>
+            </div>
+            <div class="btn-row">
+              <input id="internal-file" type="file" accept=".xml,.json,.jsonl,.txt" class="input" style="max-width:260px;" />
+              <select id="internal-format" aria-label="Formato">
+                <option value="auto">Detectar automático</option>
+                <option value="nmap">Nmap XML (-oX)</option>
+                <option value="nuclei">Nuclei JSON (-jsonl)</option>
+              </select>
+              <button id="btn-internal-import" class="primary" type="button">Analisar Scan Interno</button>
+            </div>
+            <textarea id="internal-payload" class="code-textarea" placeholder="Cole aqui a saída de 'nmap -sV -oX - 192.168.15.0/24' ou 'nuclei -jsonl', ou suba o arquivo acima..."></textarea>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== 3. WEB DAST & API / JWT AUDITOR ==================== -->
+      <div id="pane-web" class="view-pane">
+        <div class="grid-2">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Pentest Web / API &amp; JS Surface (DAST)</h2>
+              <span class="badge sev-critical">Anti-SSRF · js-analysis · RoE</span>
+            </div>
+            <input id="dast-url" class="input" type="text" placeholder="https://crusader-soc.crusader-ciber.workers.dev/ (ou qualquer URL pública)" />
+            <textarea id="dast-html" class="code-textarea" placeholder="Opcional: cole HTML bruto para inspeção offline (CSRF, DOM-XSS, SRI, secrets)..."></textarea>
+            <div class="btn-row" style="justify-content:space-between;">
+              <div class="chip-row">
+                <label class="field-inline"><input id="dast-roe" type="checkbox" checked /> Escopo (RoE)</label>
+                <label class="field-inline"><input id="dast-probes" type="checkbox" /> Probes (.env/.git/swagger)</label>
+                <label class="field-inline"><input id="dast-review" type="checkbox" /> Revisor Anti-FP (DeepSeek)</label>
+              </div>
+              <button id="btn-run-dast" class="primary" type="button">Rodar DAST</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Auditor de Segurança JWT / API Auth (OWASP API2)</h2>
+              <button id="btn-jwt-sample" class="ghost" type="button">Exemplo JWT Vulnerável</button>
+            </div>
+            <textarea id="jwt-input" class="code-textarea" placeholder="Cole um token JWT (eyJhbGciOi...) para auditar alg=none, ausência de exp, kid injection, jku/x5u e vazamento de PII/segredos no payload..."></textarea>
+            <div class="btn-row" style="justify-content:flex-end;">
+              <button id="btn-run-jwt" class="ai-btn" type="button">🔐 Auditar JWT</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== 4. SAST / SCA ==================== -->
+      <div id="pane-sast" class="view-pane">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Análise de Código, Segredos &amp; Dependências (SAST / SCA OSV.dev)</h2>
+            <span class="badge sev-ai">17 Regras · OSV.dev · DeepSeek Patch</span>
+          </div>
+          <div class="btn-row">
+            <input id="sast-filename" class="input" style="max-width:220px;" type="text" value="app.js" placeholder="app.js ou package.json" />
+            <button id="btn-sast-sample" class="ghost" type="button">Carregar Exemplo Vulnerável</button>
+          </div>
+          <textarea id="sast-code" class="code-textarea" placeholder="Cole código JS/TS/Python/SQL/Dockerfile ou package.json para análise estática + CVEs OSV.dev..."></textarea>
+          <div class="btn-row" style="justify-content:space-between;">
+            <label class="field-inline"><input id="sast-ai-patch" type="checkbox" checked /> Gerar Patch Seguro com DeepSeek</label>
+            <button id="btn-run-sast" class="ai-btn" type="button">Analisar SAST/SCA</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== 5. HISTÓRICO ==================== -->
+      <div id="pane-history" class="view-pane">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Histórico de Scans Autorizados (KV · Clique para Reabrir o Laudo Completo)</h2>
+            <button id="btn-refresh-history" class="ghost" type="button">↻ Atualizar</button>
+          </div>
+          <div id="pentest-history-list" class="list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== LAUDO UNIFICADO EVIDENCE-FIRST (SEMPRE ACESSÍVEL) ==================== -->
+      <section id="sec-report" class="panel">
+        <div class="panel-head">
+          <h2>Relatório Evidence-First &amp; Purple Team → Crusader SOC GRC</h2>
+          <div class="btn-row">
+            <div id="pentest-score-box" class="chip-row"></div>
+            <button id="btn-pentest-pdf" class="primary" type="button">📄 Exportar Laudo PDF</button>
+            <button id="btn-pentest-json" class="ghost" type="button">⬇ JSON</button>
+          </div>
+        </div>
+        <div id="pentest-owasp-bars" class="hbar-list"></div>
+        <div id="pentest-hosts-box" style="display:none;flex-direction:column;gap:8px;">
+          <div class="btn-row" style="justify-content:space-between;">
+            <strong style="font-size:13px;color:var(--accent-strong);">Inventário de Hosts &amp; Portas Abertas Descobertas (Nmap / TCP Live View)</strong>
+            <span id="pentest-hosts-meta" class="muted mono"></span>
+          </div>
+          <div class="net-table-wrap">
+            <table class="net-table">
+              <thead>
+                <tr><th>Host / IP</th><th>Porta</th><th>Serviço</th><th>Banner / Título HTTP / Verificação</th><th>Risco</th></tr>
+              </thead>
+              <tbody id="pentest-hosts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="pentest-chains-box" class="list" style="max-height:220px;"></div>
+        <div id="pentest-coverage-box" class="chip-row"></div>
+        <div id="pentest-js-box" class="muted mono"></div>
+        <div id="pentest-findings-list" class="list">
+          <span class="muted">Execute Recon Externo, Scan de Rede Interna (Nmap/Agente), Web DAST, JWT Audit ou SAST acima para gerar o laudo unificado + Attack Chains + Purple Team.</span>
+        </div>
+        <div id="pentest-ai-box" class="card" style="display:none;border-color:rgba(168,85,247,0.4);">
+          <strong>Parecer &amp; Patch Sugerido (DeepSeek AppSec N2):</strong>
+          <pre id="pentest-ai-text" class="box mono"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="auth-gate" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(5,7,14,0.88);backdrop-filter:blur(10px);align-items:center;justify-content:center;padding:20px;">
+    <form id="auth-login-form" class="panel" style="width:100%;max-width:420px;border-color:rgba(244,63,94,0.55);box-shadow:0 0 40px rgba(244,63,94,0.18);">
+      <div class="panel-head" style="margin-bottom:10px;">
+        <h2>🔐 Crusader Offence · Acesso Zero Trust</h2>
+        <span class="badge sev-critical">PRODUÇÃO</span>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin-bottom:12px;">Ambiente blindado em modo <code>production</code>. Informe seu e-mail e a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) para abrir uma sessão criptografada <code>HttpOnly</code>.</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <input id="login-email" class="input" type="email" placeholder="operador@crusader-ciber.com" value="pedro@crusader-ciber.com" required />
+        <input id="login-key" class="input mono" type="password" placeholder="Cole sua OPERATOR_ACCESS_KEY" autocomplete="current-password" required />
+        <div id="login-error" style="display:none;color:#fda4af;font-size:12px;"></div>
+        <button id="btn-login-submit" class="primary" type="submit">Autenticar Sessão Red Team</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <footer class="status-line">
+    <span id="status-msg">Crusader Offence v3 Híbrido pronto · Recon Externo + Agente Rede Interna/Nmap + DAST/JWT + SAST/SCA + Ponte SOC_SVC.</span>
+    <span class="mono">CRUSADER SUITE · RED TEAM</span>
+  </footer>
+
+  <script src="/report.js"></script>
+  <script>
+    (() => {
+      const el = (id) => document.getElementById(id);
+      let lastReport = null;
+
+      function showToast(msg, type = "info") {
+        const stack = el("toast-stack");
+        const t = document.createElement("div");
+        t.className = "toast " + type;
+        t.textContent = msg;
+        stack.appendChild(t);
+        setTimeout(() => t.remove(), 4800);
+      }
+
+      const isLocalLoopback = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+      function headers() {
+        const h = { "Content-Type": "application/json" };
+        if (isLocalLoopback) {
+          h["X-Crusader-Demo-Actor"] = el("offence-actor").value;
+          h["X-Crusader-Demo-MFA"] = "true";
+        }
+        return h;
+      }
+
+      async function api(path, opts = {}) {
+        const res = await fetch(path, {
+          credentials: "same-origin",
+          ...opts,
+          headers: { ...headers(), ...(opts.headers || {}) },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 && path !== "/api/v1/auth/login") {
+          const gate = el("auth-gate");
+          if (gate) gate.style.display = "flex";
+        }
+        if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+        return data;
+      }
+
+      function clearNode(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+      function span(text, cls) { const s = document.createElement("span"); if (cls) s.className = cls; s.textContent = text; return s; }
+
+      // Collapsible sidebar via Crusader Offence Shield
+      const setCollapsed = (c) => {
+        el("app-shell").classList.toggle("sidebar-collapsed", c);
+        el("btn-toggle-sidebar").setAttribute("aria-expanded", c ? "false" : "true");
+        try { localStorage.setItem("offence_sidebar_collapsed", c ? "1" : "0"); } catch {}
+      };
+      try { if (localStorage.getItem("offence_sidebar_collapsed") === "1") setCollapsed(true); } catch {}
+      el("btn-toggle-sidebar").addEventListener("click", () => setCollapsed(!el("app-shell").classList.contains("sidebar-collapsed")));
+
+      // Clean tabbed navigation between pentest phases
+      function openPane(paneId) {
+        document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.getAttribute("data-pane") === paneId));
+        document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + paneId));
+        if (paneId === "history") loadHistory();
+      }
+      for (const btn of document.querySelectorAll(".nav-item")) {
+        btn.addEventListener("click", () => openPane(btn.getAttribute("data-pane")));
+      }
+
+      // Suite Switcher & User Account dropdowns
+      const toggleMenu = (menuId, otherId) => { el(otherId).classList.remove("open"); el(menuId).classList.toggle("open"); };
+      el("btn-suite-switcher").addEventListener("click", (e) => { e.stopPropagation(); toggleMenu("suite-menu", "user-menu"); });
+      el("btn-user-menu").addEventListener("click", (e) => { e.stopPropagation(); toggleMenu("user-menu", "suite-menu"); });
+      document.addEventListener("click", () => { el("suite-menu").classList.remove("open"); el("user-menu").classList.remove("open"); });
+      el("user-menu").addEventListener("click", (e) => e.stopPropagation());
+
+      let isLocalTcpMode = false;
+      let onlineProbes = [];
+
+      async function refreshProbes() {
+        try {
+          const data = await api("/api/v1/probes");
+          const all = data.probes || [];
+          onlineProbes = all.filter((p) => p.online);
+          const bar = el("probes-status-bar");
+          const txt = el("probes-list-text");
+          if (!isLocalTcpMode) {
+            bar.style.display = "block";
+            if (onlineProbes.length) {
+              txt.textContent = onlineProbes.map((p) => `● ${p.hostname} (${(p.local_ips || []).join(", ") || "LAN"})`).join("  |  ");
+              el("local-scanner-badge").textContent = "✓ RED PROBE ONLINE (" + onlineProbes.length + ")";
+              el("local-scanner-badge").className = "badge sev-low";
+              el("btn-local-live-scan").disabled = false;
+              el("btn-local-live-scan").textContent = "🚀 Escanear via Red Probe";
+              const subBar = el("detected-subnets-bar");
+              clearNode(subBar);
+              subBar.appendChild(span("Sub-redes do Red Probe:", "muted"));
+              for (const p of onlineProbes) {
+                for (const ipEntry of p.local_ips || []) {
+                  const m = /\(([^)]+)\)/.exec(ipEntry);
+                  const cidr = m ? m[1] : ipEntry;
+                  const b = document.createElement("button");
+                  b.type = "button";
+                  b.className = "subnet-chip";
+                  b.textContent = cidr;
+                  b.addEventListener("click", () => { el("local-scan-target").value = cidr; });
+                  subBar.appendChild(b);
+                }
+              }
+            } else {
+              txt.textContent = "Nenhum Red Probe conectado ainda — rode 'npm run probe' na sua máquina para escanear sua /24 direto da nuvem!";
+              el("local-scanner-badge").textContent = "AGUARDANDO RED PROBE";
+              el("local-scanner-badge").className = "badge sev-medium";
+              el("btn-local-live-scan").disabled = false;
+              el("btn-local-live-scan").textContent = "🚀 Enfileirar Scan p/ Probe";
+            }
+          }
+        } catch {}
+      }
+
+      async function loadIdentity() {
+        try {
+          const me = await api("/api/v1/me");
+          const gate = el("auth-gate");
+          if (!me.authenticated) {
+            el("user-email").textContent = "Não autenticado";
+            el("user-meta").textContent = "Zero Trust · Login obrigatório";
+            el("user-label").textContent = "Entrar";
+            el("user-avatar").textContent = "🔒";
+            if (gate) gate.style.display = "flex";
+            return;
+          }
+          if (gate) gate.style.display = "none";
+
+          el("user-email").textContent = me.email || "operator@crusader-offence";
+          const modeLabel = me.auth_mode === "cf_access_sso"
+            ? "Cloudflare Access SSO"
+            : me.auth_mode === "operator_session"
+              ? "Sessão Operador (HttpOnly)"
+              : me.local_mode
+                ? "Servidor Local"
+                : "Modo Demo Local";
+          el("user-meta").textContent = modeLabel + (me.mfa_verified ? " · MFA ativo" : "");
+          const label = me.auth_mode === "demo_local" ? el("offence-actor").selectedOptions[0].textContent : (me.email || "Operador").split("@")[0];
+          el("user-label").textContent = label;
+          el("user-avatar").textContent = label.slice(0, 2).toUpperCase();
+          el("user-logout-link").style.display = me.auth_mode === "cf_access_sso" ? "flex" : "none";
+          el("btn-operator-logout").style.display = me.auth_mode === "operator_session" ? "flex" : "none";
+
+          isLocalTcpMode = Boolean(me.local_tcp_scanner);
+          const badge = el("local-scanner-badge");
+          if (isLocalTcpMode) {
+            badge.textContent = "✓ LOCAL TCP SCANNER ATIVO (/24 PARALELO)";
+            badge.className = "badge sev-low";
+            el("local-scanner-hint").textContent = "Servidor local conectado — clique em uma sub-rede abaixo para escanear TODOS os 254 IPs da sua LAN em paralelo (~15s)!";
+            const subBar = el("detected-subnets-bar");
+            clearNode(subBar);
+            subBar.appendChild(span("Atalhos detectados nesta máquina:", "muted"));
+            const shortcuts = [{ label: "127.0.0.1 (Esta máquina)", val: "127.0.0.1" }];
+            for (const s of me.detected_subnets || []) {
+              shortcuts.push({ label: s.cidr24 + " (Rede Inteira · 254 IPs)", val: s.cidr24 });
+              shortcuts.push({ label: s.ip + " (IP Local)", val: s.ip });
+            }
+            for (const sc of shortcuts) {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.className = "subnet-chip";
+              b.textContent = sc.label;
+              b.addEventListener("click", () => { el("local-scan-target").value = sc.val; });
+              subBar.appendChild(b);
+            }
+          } else {
+            await refreshProbes();
+          }
+        } catch {}
+      }
+      el("offence-actor").addEventListener("change", loadIdentity);
+
+      el("auth-login-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errBox = el("login-error");
+        errBox.style.display = "none";
+        try {
+          await api("/api/v1/auth/login", {
+            method: "POST",
+            body: JSON.stringify({ email: el("login-email").value.trim(), access_key: el("login-key").value.trim() }),
+          });
+          el("login-key").value = "";
+          showToast("Sessão Zero Trust autenticada!", "success");
+          await loadIdentity();
+        } catch (err) {
+          errBox.textContent = err.message || "Falha na autenticação";
+          errBox.style.display = "block";
+        }
+      });
+
+      el("btn-operator-logout").addEventListener("click", async () => {
+        try { await api("/api/v1/auth/logout", { method: "POST" }); } catch {}
+        showToast("Sessão encerrada", "info");
+        await loadIdentity();
+      });
+
+      function renderReport(report) {
+        lastReport = report;
+        const scoreBox = el("pentest-score-box");
+        clearNode(scoreBox);
+        const gb = document.createElement("span");
+        gb.className = "grade-badge " + (report.score >= 85 ? "grade-good" : report.score >= 60 ? "grade-warn" : "grade-bad");
+        gb.textContent = report.grade || "--";
+        scoreBox.appendChild(gb);
+        scoreBox.appendChild(span((report.scan_type || "SCAN").toUpperCase(), "badge sev-ai"));
+        scoreBox.appendChild(span("SCORE " + report.score + "/100", "badge sev-info"));
+        scoreBox.appendChild(span((report.findings || []).length + " ACHADO(S)", "badge sev-" + ((report.findings || []).length ? "high" : "low")));
+        scoreBox.appendChild(span(report.target || "", "muted mono"));
+
+        const bars = el("pentest-owasp-bars");
+        clearNode(bars);
+        const counts = {};
+        for (const f of report.findings || []) {
+          const cat = String(f.owasp || "OWASP").split(" ").slice(0, 2).join(" ");
+          counts[cat] = (counts[cat] || 0) + 1;
+        }
+        const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+        const maxV = Math.max(1, ...entries.map(([, v]) => v));
+        for (const [k, v] of entries) {
+          const row = document.createElement("div");
+          row.className = "hbar-row";
+          const head = document.createElement("div");
+          head.className = "hbar-head";
+          head.appendChild(span(k, "mono"));
+          head.appendChild(span(String(v), "mono"));
+          const tr = document.createElement("div");
+          tr.className = "bar-track";
+          const fl = document.createElement("div");
+          fl.className = "bar-fill";
+          fl.style.width = Math.round((v / maxV) * 100) + "%";
+          tr.appendChild(fl);
+          row.appendChild(head);
+          row.appendChild(tr);
+          bars.appendChild(row);
+        }
+
+        // Render full Hosts & Open Ports Discovery Table (Nmap/Nessus-style!)
+        const hostsBox = el("pentest-hosts-box");
+        const hostsTbody = el("pentest-hosts-tbody");
+        clearNode(hostsTbody);
+        if (Array.isArray(report.hosts) && report.hosts.length > 0) {
+          hostsBox.style.display = "flex";
+          el("pentest-hosts-meta").textContent =
+            report.hosts.length + " host(s) vivo(s)" +
+            (report.ips_probed ? " de " + report.ips_probed + " IPs sondados" : "") +
+            " · " + (report.total_open_ports || 0) + " porta(s) aberta(s)" +
+            (report.duration_ms ? " · " + (report.duration_ms / 1000).toFixed(1) + "s" : "");
+          for (const h of report.hosts) {
+            const ports = h.open_ports || [];
+            if (!ports.length) {
+              const tr = document.createElement("tr");
+              for (const val of [h.ip + (h.hostname ? ` (${h.hostname})` : ""), "—", "Nenhuma porta aberta no perfil", "—", "info"]) {
+                const td = document.createElement("td");
+                td.textContent = val;
+                tr.appendChild(td);
+              }
+              hostsTbody.appendChild(tr);
+            } else {
+              for (const p of ports) {
+                const tr = document.createElement("tr");
+                const tdHost = document.createElement("td");
+                tdHost.textContent = h.ip + (h.hostname ? ` (${h.hostname})` : "");
+                const tdPort = document.createElement("td");
+                tdPort.style.fontWeight = "700";
+                tdPort.style.color = "#fff";
+                tdPort.textContent = `${p.port}/${p.proto || "tcp"}`;
+                const tdSvc = document.createElement("td");
+                tdSvc.textContent = p.service || "tcp";
+                const tdBanner = document.createElement("td");
+                const parts = [];
+                if (p.verified_vuln) parts.push("🚨 " + p.verified_vuln);
+                if (p.http_title) parts.push(`Title: "${p.http_title}"`);
+                if (p.banner) parts.push(p.banner);
+                tdBanner.textContent = parts.join(" · ") || "Porta aberta (sem banner)";
+                const tdRisk = document.createElement("td");
+                const rLvl = p.risk_level || "info";
+                tdRisk.appendChild(span(rLvl.toUpperCase(), "badge sev-" + (rLvl === "info" ? "info" : rLvl)));
+                tr.appendChild(tdHost);
+                tr.appendChild(tdPort);
+                tr.appendChild(tdSvc);
+                tr.appendChild(tdBanner);
+                tr.appendChild(tdRisk);
+                hostsTbody.appendChild(tr);
+              }
+            }
+          }
+        } else {
+          hostsBox.style.display = "none";
+        }
+
+        const chainsBox = el("pentest-chains-box");
+        clearNode(chainsBox);
+        for (const ch of report.attack_chains || []) {
+          const row = document.createElement("div");
+          row.className = "row-item";
+          row.style.borderColor = "rgba(244,63,94,0.55)";
+          const h = document.createElement("div");
+          h.className = "chip-row";
+          h.appendChild(span("ATTACK CHAIN · " + ch.severity.toUpperCase(), "badge sev-" + ch.severity));
+          h.appendChild(span(ch.chain_id, "badge sev-ai"));
+          h.appendChild(span(ch.mitre, "muted mono"));
+          const t = document.createElement("div");
+          t.style.fontWeight = "700";
+          t.style.marginTop = "4px";
+          t.textContent = ch.title;
+          const st = document.createElement("div");
+          st.className = "muted mono";
+          st.style.marginTop = "3px";
+          st.textContent = (ch.steps || []).join("  →  ");
+          row.appendChild(h);
+          row.appendChild(t);
+          row.appendChild(st);
+          chainsBox.appendChild(row);
+        }
+
+        const covBox = el("pentest-coverage-box");
+        clearNode(covBox);
+        if ((report.coverage_matrix || []).length) {
+          covBox.appendChild(span("Cobertura:", "muted mono"));
+          for (const m of report.coverage_matrix) {
+            const cls = m.status === "TESTED" ? "sev-low" : m.status === "BLOCKED_UNVERIFIED" ? "sev-medium" : "sev-info";
+            const b = span(m.code + ": " + m.status, "badge " + cls);
+            b.title = m.category;
+            covBox.appendChild(b);
+          }
+        }
+
+        const jsBox = el("pentest-js-box");
+        if (report.js_analysis?.bundles_scanned?.length) {
+          const eps = report.js_analysis.discovered_endpoints || [];
+          jsBox.textContent = "js-analysis: " + report.js_analysis.bundles_scanned.length + " bundle(s) (" +
+            report.js_analysis.bundles_scanned.map((b) => b.path).join(", ") + ")" +
+            (eps.length ? " · Endpoints: " + eps.slice(0, 8).join(", ") : "");
+        } else if (report.hosts_scanned) {
+          jsBox.textContent = "Rede Interna: " + report.hosts_scanned + " host(s) · " + (report.total_open_ports || 0) + " porta(s) aberta(s) · Formato: " + (report.source_format || "nmap");
+        } else if (report.subdomains_discovered) {
+          jsBox.textContent = "Recon ASM: " + report.subdomains_discovered.length + " subdomínio(s) · A=" + (report.dns?.a?.join(",") || "-") + " · MX=" + (report.dns?.mx?.length || 0);
+        } else {
+          jsBox.textContent = "";
+        }
+
+        const list = el("pentest-findings-list");
+        clearNode(list);
+        if (!(report.findings || []).length) {
+          list.appendChild(span("Nenhuma vulnerabilidade detectada pelas regras executadas — Excelente postura!", "badge sev-low"));
+        } else {
+          for (const f of report.findings) {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            const head = document.createElement("div");
+            head.className = "chip-row";
+            head.appendChild(span(f.severity, "badge sev-" + f.severity));
+            head.appendChild(span(f.id, "badge sev-info"));
+            if (f.verification_status) {
+              const vCls = f.verification_status === "CONFIRMED" ? "sev-low" : f.verification_status === "LIKELY" ? "sev-ai" : "sev-medium";
+              head.appendChild(span(f.verification_status + " (" + (f.evidence_score ?? 75) + "%)", "badge " + vCls));
+            }
+            head.appendChild(span(f.owasp, "muted mono"));
+            const title = document.createElement("div");
+            title.style.fontWeight = "700";
+            title.style.marginTop = "4px";
+            title.textContent = f.title;
+            const ev = document.createElement("div");
+            ev.className = "muted mono";
+            ev.textContent = "Evidência: " + f.evidence;
+            const rem = document.createElement("div");
+            rem.className = "muted";
+            rem.textContent = "Remediação: " + f.remediation;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ghost";
+            btn.style.marginTop = "6px";
+            btn.textContent = "↑ Promover p/ Crusader SOC GRC (Purple Team)";
+            btn.addEventListener("click", async () => {
+              btn.disabled = true;
+              try {
+                const pr = await api("/api/v1/promote-grc", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    title: `[Red Team ${f.id}] ${f.title}`,
+                    severity: f.severity,
+                    owasp: f.owasp,
+                    evidence: f.evidence,
+                    remediation: f.remediation,
+                  }),
+                });
+                const rid = pr.risk?.risk_id || pr.risk_id || "OK";
+                showToast("✓ Promovido para o Crusader SOC GRC (" + rid + ") via Service Binding!", "ok");
+                btn.textContent = "✓ Enviado ao Crusader SOC GRC (" + rid + ")";
+              } catch (err) {
+                showToast("Erro Purple Team: " + err.message, "err");
+                btn.disabled = false;
+              }
+            });
+            row.appendChild(head);
+            row.appendChild(title);
+            row.appendChild(ev);
+            row.appendChild(rem);
+            row.appendChild(btn);
+            list.appendChild(row);
+          }
+        }
+
+        const aiParts = [];
+        if (report.independent_review) aiParts.push("=== REVISOR INDEPENDENTE ANTI-FP (DEEPSEEK) ===\n" + report.independent_review);
+        if (report.ai_remediation) aiParts.push("=== PATCH & REMEDIAÇÃO (DEEPSEEK APPSEC) ===\n" + report.ai_remediation);
+        if (aiParts.length) {
+          el("pentest-ai-box").style.display = "block";
+          el("pentest-ai-text").textContent = aiParts.join("\n\n");
+        } else {
+          el("pentest-ai-box").style.display = "none";
+        }
+        loadHistory();
+      }
+
+      async function loadHistory() {
+        try {
+          const data = await api("/api/v1/history");
+          const list = el("pentest-history-list");
+          clearNode(list);
+          if (!(data.scans || []).length) {
+            list.appendChild(span("Nenhum scan registrado ainda.", "muted"));
+            return;
+          }
+          for (const s of data.scans) {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            row.style.cursor = "pointer";
+            row.style.display = "flex";
+            row.style.alignItems = "center";
+            row.style.justifyContent = "space-between";
+            row.style.gap = "10px";
+            row.style.flexWrap = "wrap";
+            row.title = "Clique para reabrir este relatório completo";
+
+            const left = document.createElement("div");
+            left.className = "chip-row";
+            left.appendChild(span((s.scan_type || "scan").toUpperCase(), "badge sev-" + (s.scan_type === "internal" ? "critical" : s.scan_type === "recon" ? "ai" : "info")));
+            left.appendChild(span("GRADE " + (s.grade || "--") + " (" + s.score + "/100)", "badge sev-" + (s.score >= 85 ? "low" : s.score >= 60 ? "medium" : "critical")));
+            left.appendChild(span(s.target || "", "mono"));
+            left.appendChild(span("· " + (s.findings_count ?? 0) + " achado(s)", "muted"));
+
+            const right = document.createElement("div");
+            right.className = "chip-row";
+            right.appendChild(span(String(s.executed_at || "").slice(0, 19).replace("T", " ") + "Z", "muted mono"));
+            right.appendChild(span("Abrir Laudo →", "badge sev-info"));
+
+            row.appendChild(left);
+            row.appendChild(right);
+            row.addEventListener("click", async () => {
+              try {
+                const full = await api("/api/v1/history/" + encodeURIComponent(s.scan_id));
+                renderReport(full);
+                el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+                showToast("📄 Laudo " + s.scan_id + " carregado!", "ok");
+              } catch (err) {
+                showToast(err.message, "err");
+              }
+            });
+            list.appendChild(row);
+          }
+        } catch {}
+      }
+
+      // 1. External Recon handler
+      el("btn-run-recon").addEventListener("click", async () => {
+        const btn = el("btn-run-recon");
+        btn.disabled = true;
+        btn.textContent = "Executando Recon...";
+        try {
+          const rep = await api("/api/v1/recon", {
+            method: "POST",
+            body: JSON.stringify({
+              domain: el("recon-domain").value.trim(),
+              authorized_scope: el("recon-roe").checked,
+              include_subdomains: el("recon-subs").checked,
+              probe_graphql: el("recon-graphql").checked,
+            }),
+          });
+          const sb = el("recon-surface-box");
+          sb.style.display = "block";
+          sb.textContent =
+            "A: " + (rep.dns?.a?.join(", ") || "-") +
+            " | MX: " + (rep.dns?.mx?.join(", ") || "-") +
+            " | SPF: " + (rep.dns?.spf?.length ? "OK" : "AUSENTE") +
+            " | DMARC: " + (rep.dns?.dmarc?.length ? "OK" : "AUSENTE") +
+            " | CAA: " + (rep.dns?.caa?.length ? "OK" : "AUSENTE") +
+            (rep.subdomains_discovered?.length ? "\nSubdomínios (crt.sh): " + rep.subdomains_discovered.slice(0, 15).join(", ") : "");
+          renderReport(rep);
+          showToast("🔍 Recon Externo concluído — Grade " + rep.grade + " (" + rep.findings.length + " achado(s))", "ok");
+        } catch (err) {
+          showToast("Recon: " + err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "🔍 Rodar Recon Externo";
+        }
+      });
+
+      // 2. Local Live TCP Port Scanner OR Cloud Red Probe Job Dispatch!
+      el("btn-local-live-scan").addEventListener("click", async () => {
+        const btn = el("btn-local-live-scan");
+        const target = el("local-scan-target").value.trim() || "127.0.0.1";
+        const profile = el("local-scan-profile").value;
+        const origText = btn.textContent;
+        btn.disabled = true;
+
+        try {
+          if (isLocalTcpMode) {
+            btn.textContent = "⏳ Varrendo " + target + "...";
+            const rawPorts = el("local-scan-ports").value.trim();
+            const ports = rawPorts ? rawPorts.split(/[,\s]+/).map(Number).filter((n) => n >= 1 && n <= 65535) : undefined;
+            const rep = await api("/api/v1/internal/live-scan", {
+              method: "POST",
+              body: JSON.stringify({
+                target,
+                profile,
+                ports,
+                authorized_scope: el("local-scan-roe").checked,
+              }),
+            });
+            renderReport(rep);
+            el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+            showToast("🔍 Varredura concluída: " + rep.hosts_scanned + " host(s) vivo(s) · " + rep.total_open_ports + " porta(s) aberta(s)!", "ok");
+          } else {
+            btn.textContent = "🛰️ Enviando p/ Red Probe...";
+            const job = await api("/api/v1/probes/jobs", {
+              method: "POST",
+              body: JSON.stringify({
+                target,
+                profile,
+                authorized_scope: el("local-scan-roe").checked,
+              }),
+            });
+            showToast("🛰️ Job " + job.job_id + " enfileirado! Aguardando Red Probe na LAN executar...", "info");
+            // Poll up to 45s for the Probe to finish the /24 scan
+            let completed = null;
+            for (let i = 0; i < 22; i += 1) {
+              await new Promise((r) => setTimeout(r, 2000));
+              const st = await api("/api/v1/probes/jobs/" + encodeURIComponent(job.job_id));
+              btn.textContent = "🛰️ Probe: " + (st.job?.status || "queued").toUpperCase() + "...";
+              if (st.job?.status === "completed" && st.report) {
+                completed = st.report;
+                break;
+              }
+            }
+            if (completed) {
+              renderReport(completed);
+              el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+              showToast("✓ Red Probe concluiu a varredura de " + target + " (" + completed.hosts_scanned + " host(s) · " + completed.total_open_ports + " portas)!", "ok");
+            } else {
+              showToast("Job enfileirado (" + job.job_id + "). Rode 'npm run probe' na LAN — quando concluir, aparecerá no Histórico!", "info");
+            }
+          }
+        } catch (err) {
+          showToast("Scan Interno: " + err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
+      });
+
+      el("btn-refresh-probes").addEventListener("click", refreshProbes);
+
+      const fetchAgent = async (os) => {
+        try {
+          const t = el("agent-target").value.trim() || "192.168.15.0/24";
+          const res = await api(`/api/v1/internal/agent?os=${os}&target=${encodeURIComponent(t)}`);
+          el("agent-script-box").textContent = res.script;
+          showToast("Comando (" + os + ") gerado!", "ok");
+        } catch (err) {
+          showToast("Erro agente: " + err.message, "err");
+        }
+      };
+      el("btn-agent-probe").addEventListener("click", () => fetchAgent("probe"));
+      el("btn-agent-win").addEventListener("click", () => fetchAgent("windows"));
+      el("btn-agent-lin").addEventListener("click", () => fetchAgent("linux"));
+      el("btn-agent-copy").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(el("agent-script-box").textContent);
+          showToast("📋 Script do Agente Interno copiado!", "ok");
+        } catch {
+          showToast("Selecione o texto abaixo para copiar.", "info");
+        }
+      });
+
+      el("internal-file").addEventListener("change", async () => {
+        const f = el("internal-file").files?.[0];
+        if (!f) return;
+        el("internal-payload").value = (await f.text()).slice(0, 300000);
+        showToast("Arquivo " + f.name + " carregado — clique em 'Analisar Scan Interno'.", "info");
+      });
+
+      el("btn-internal-sample").addEventListener("click", async () => {
+        try {
+          const rep = await api("/api/v1/internal/import", { method: "POST", body: JSON.stringify({ generate_sample: true }) });
+          renderReport(rep);
+          showToast("⚡ Lab Rede Interna (3 hosts, 7 portas, " + rep.attack_chains.length + " Attack Chains) analisado!", "ok");
+        } catch (err) {
+          showToast("Erro Lab Interno: " + err.message, "err");
+        }
+      });
+
+      el("btn-internal-import").addEventListener("click", async () => {
+        try {
+          const rep = await api("/api/v1/internal/import", {
+            method: "POST",
+            body: JSON.stringify({ format: el("internal-format").value, payload: el("internal-payload").value }),
+          });
+          renderReport(rep);
+          showToast("✓ Scan de Rede Interna importado — Grade " + rep.grade + "!", "ok");
+        } catch (err) {
+          showToast("Importação: " + err.message, "err");
+        }
+      });
+
+      // 3. Web DAST & JWT Audit
+      el("btn-run-dast").addEventListener("click", async () => {
+        const btn = el("btn-run-dast");
+        btn.disabled = true;
+        btn.textContent = "Escaneando...";
+        try {
+          const rep = await api("/api/v1/dast", {
+            method: "POST",
+            body: JSON.stringify({
+              url: el("dast-url").value.trim() || undefined,
+              html: el("dast-html").value.trim() || undefined,
+              authorized_scope: el("dast-roe").checked,
+              active_probes: el("dast-probes").checked,
+              independent_review: el("dast-review").checked,
+            }),
+          });
+          renderReport(rep);
+          showToast("DAST concluído — Grade " + rep.grade + " (" + rep.score + "/100)", "ok");
+        } catch (err) {
+          showToast("DAST: " + err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Rodar DAST";
+        }
+      });
+
+      el("btn-jwt-sample").addEventListener("click", () => {
+        const hdr = btoa(JSON.stringify({ alg: "none", typ: "JWT", kid: "../../etc/passwd" })).replace(/=+$/, "");
+        const pay = btoa(JSON.stringify({ sub: "admin", role: "superuser", cpf: "123.456.789-00", api_key: "sk-demo-exposed" })).replace(/=+$/, "");
+        el("jwt-input").value = hdr + "." + pay + ".";
+      });
+
+      el("btn-run-jwt").addEventListener("click", async () => {
+        try {
+          const rep = await api("/api/v1/jwt-audit", { method: "POST", body: JSON.stringify({ token: el("jwt-input").value }) });
+          renderReport(rep);
+          showToast("🔐 Auditoria JWT concluída — Grade " + rep.grade + " (" + rep.findings.length + " achado(s))", "ok");
+        } catch (err) {
+          showToast("JWT: " + err.message, "err");
+        }
+      });
+
+      // 4. SAST / SCA
+      el("btn-sast-sample").addEventListener("click", () => {
+        el("sast-filename").value = "login-api.js";
+        el("sast-code").value = atob(
+          "Y29uc3QgQVdTX0tFWSA9ICdBS0lBRVhBTVBMRTEyMzQ1Njc4OTAnOwpleHBvcnQgYXN5bmMgZnVuY3Rpb24gbG9naW4ocmVxLCBkYikgewogIGNvbnN0IHEgPSBgU0VMRUNUICogRlJPTSB1c2VycyBXSEVSRSBlbWFpbCA9ICcke3JlcS5ib2R5LmVtYWlsfSdgOwogIGRvY3VtZW50LmdldEVsZW1lbnRCeUlkKCdvdXQnKS5pbm5lckhUTUwgPSByZXEucXVlcnkubXNnOwogIHJldHVybiBldmFsKHJlcS5ib2R5LmZpbHRlcik7Cn0K"
+        );
+      });
+
+      el("btn-run-sast").addEventListener("click", async () => {
+        const btn = el("btn-run-sast");
+        btn.disabled = true;
+        btn.textContent = "Analisando...";
+        try {
+          const rep = await api("/api/v1/sast", {
+            method: "POST",
+            body: JSON.stringify({
+              filename: el("sast-filename").value.trim() || "snippet.js",
+              code: el("sast-code").value,
+              include_ai_patch: el("sast-ai-patch").checked,
+            }),
+          });
+          renderReport(rep);
+          showToast("SAST concluído — Grade " + rep.grade + " (" + rep.score + "/100)", "ok");
+        } catch (err) {
+          showToast("SAST: " + err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Analisar SAST/SCA";
+        }
+      });
+
+      el("btn-pentest-pdf").addEventListener("click", () => {
+        if (!lastReport) return showToast("Execute um scan primeiro.", "err");
+        window.CrusaderProductSuite.exportPentestPdf(lastReport);
+      });
+      el("btn-pentest-json").addEventListener("click", () => {
+        if (!lastReport) return showToast("Execute um scan primeiro.", "err");
+        window.CrusaderProductSuite.downloadJson(`crusader-offence-${lastReport.scan_id}.json`, lastReport);
+      });
+      el("btn-refresh-history").addEventListener("click", loadHistory);
+
+      loadIdentity();
+      loadHistory();
+    })();
+  </script>
+</body>
+</html>

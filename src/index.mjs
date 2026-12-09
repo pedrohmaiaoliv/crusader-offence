@@ -1,0 +1,289 @@
+import {
+  checkRateLimit,
+  clearOperatorSessionCookie,
+  createOperatorSessionCookie,
+  resolveActor,
+  signPurpleBridgeHeaders,
+  timingSafeEqualStr,
+  verifyProbeRequest,
+} from "./auth.mjs";
+import {
+  buildInternalAgentScript,
+  claimNextProbeJob,
+  completeProbeJob,
+  enqueueProbeJob,
+  getProbeJob,
+  listProbes,
+  registerProbeHeartbeat,
+  runInternalImport,
+} from "./internal-scan.mjs";
+import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
+import { getPentestReport, listPentestHistory, runDastScan, runSastScan, saveScanHistory } from "./pentest.mjs";
+import { runExternalRecon, runJwtAudit } from "./recon.mjs";
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  "Cache-Control": "no-store",
+};
+
+function jsonRes(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...SECURITY_HEADERS, ...extraHeaders },
+  });
+}
+
+function getClientIp(request) {
+  return request.headers.get("CF-Connecting-IP") || request.headers.get("X-Real-IP") || "local";
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const traceId = randomId("off");
+
+    if (!url.pathname.startsWith("/api/")) {
+      if (env?.ASSETS && typeof env.ASSETS.fetch === "function") {
+        const assetRes = await env.ASSETS.fetch(request);
+        const h = new Headers(assetRes.headers);
+        if (!h.has("X-Frame-Options")) h.set("X-Frame-Options", "DENY");
+        if (!h.has("X-Content-Type-Options")) h.set("X-Content-Type-Options", "nosniff");
+        if (!h.has("Referrer-Policy")) h.set("Referrer-Policy", "no-referrer");
+        if (!h.has("Permissions-Policy")) h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+        if (!h.has("Strict-Transport-Security")) h.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+        if (!h.has("Content-Security-Policy")) {
+          h.set(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+          );
+        }
+        return new Response(assetRes.body, { status: assetRes.status, statusText: assetRes.statusText, headers: h });
+      }
+      return new Response("Not Found", { status: 404 });
+    }
+
+    try {
+      const clientIp = getClientIp(request);
+
+      // Minimal public health check (no internal architecture / env_mode leaks)
+      if (url.pathname === "/api/v1/health" && request.method === "GET") {
+        return jsonRes({
+          ok: true,
+          service: "crusader-offence",
+          version: "4.1-hardened",
+          status: "operational",
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // Operator Login / Logout (HttpOnly, SameSite=Strict HMAC session cookie)
+      if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
+        if (!checkRateLimit(`login:${clientIp}`, 10)) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Muitas tentativas de login. Aguarde 1 minuto." } }, 429);
+        }
+        const expectedKey = env?.OPERATOR_ACCESS_KEY;
+        if (!expectedKey || expectedKey.length < 16) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "OPERATOR_ACCESS_KEY não configurada no servidor");
+        }
+        const body = await request.json().catch(() => ({}));
+        const provided = String(body?.access_key || "").trim();
+        if (!provided || !(await timingSafeEqualStr(provided, expectedKey))) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Chave de acesso de operador inválida");
+        }
+        const email = String(body?.email || "operator@crusader-offence").replace(/[^a-zA-Z0-9._@+-]/g, "").slice(0, 80) || "operator@crusader-offence";
+        const actorObj = { subject_id: email.split("@")[0] || "operator", email, role: "red_team_lead" };
+        const cookie = await createOperatorSessionCookie(actorObj, expectedKey, url.protocol === "https:");
+        return jsonRes({ ok: true, authenticated: true, actor: actorObj }, 200, { "Set-Cookie": cookie });
+      }
+
+      if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
+        const cookie = clearOperatorSessionCookie(url.protocol === "https:");
+        return jsonRes({ ok: true, authenticated: false }, 200, { "Set-Cookie": cookie });
+      }
+
+      // Probe sensor machine-to-machine routes (authenticated via dedicated HMAC-SHA256 sensor key!)
+      const isProbeRegister = url.pathname === "/api/v1/probes/register" && request.method === "POST";
+      const isProbePoll = url.pathname === "/api/v1/probes/poll" && request.method === "GET";
+      const jobResM = /^\/api\/v1\/probes\/jobs\/([a-zA-Z0-9_-]+)\/result$/.exec(url.pathname);
+      const isProbeResult = Boolean(jobResM && request.method === "POST");
+
+      if (isProbeRegister || isProbePoll || isProbeResult) {
+        if (!checkRateLimit(`probe:${clientIp}`, 60)) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Probe rate limit excedido" } }, 429);
+        }
+        const rawBody = request.method === "GET" ? "" : await request.text();
+        let probeActor = await verifyProbeRequest(request, url.pathname, rawBody, env);
+        if (!probeActor && env?.ENV_MODE === "local-demo") {
+          const demoActor = await resolveActor(request, env);
+          if (demoActor.authenticated) {
+            probeActor = { ...demoActor, probe_id: url.searchParams.get("probe_id") || demoActor.subject_id };
+          }
+        }
+        if (!probeActor) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Assinatura HMAC-SHA256 de Red Probe obrigatória");
+        }
+
+        if (isProbeRegister) {
+          const body = rawBody ? JSON.parse(rawBody) : {};
+          const probe = await registerProbeHeartbeat(env, { ...body, probe_id: probeActor.probe_id || body.probe_id });
+          return jsonRes({ ok: true, probe });
+        }
+
+        if (isProbePoll) {
+          const probeId = probeActor.probe_id || url.searchParams.get("probe_id") || "probe-default";
+          return jsonRes(await claimNextProbeJob(env, probeId));
+        }
+
+        if (isProbeResult) {
+          const body = rawBody ? JSON.parse(rawBody) : {};
+          const report = runInternalImport(body, { authCtx: probeActor });
+          await saveScanHistory(env, report);
+          const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id);
+          return jsonRes({ ok: true, job, scan_id: report.scan_id });
+        }
+      }
+
+      // Human / Operator identity resolution (fail-closed!)
+      const actor = await resolveActor(request, env);
+
+      if (url.pathname === "/api/v1/me" && request.method === "GET") {
+        return jsonRes({
+          ...actor,
+          login_supported: Boolean(env?.OPERATOR_ACCESS_KEY && env.OPERATOR_ACCESS_KEY.length >= 16),
+          suite: {
+            soc: "https://crusader-soc.crusader-ciber.workers.dev",
+            offence: "https://crusader-offence.crusader-ciber.workers.dev",
+            kingdom: "https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev",
+          },
+        });
+      }
+
+      if (!actor.authenticated) {
+        throw new AppError(
+          ERROR_CODES.UNAUTHENTICATED,
+          "Autenticação Zero Trust obrigatória (Cloudflare Access SSO ou Login de Operador)"
+        );
+      }
+
+      if (!checkRateLimit(`api:${actor.subject_id}:${clientIp}`, 60)) {
+        return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de requisições por minuto excedido" } }, 429);
+      }
+
+      if (url.pathname === "/api/v1/dast" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = await runDastScan(null, env, body, { authCtx: actor, traceId });
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/sast" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = await runSastScan(null, env, body, { authCtx: actor, traceId });
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/recon" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = await runExternalRecon(env, body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/jwt-audit" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = runJwtAudit(body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = runInternalImport(body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/internal/agent" && request.method === "GET") {
+        const os = url.searchParams.get("os") || "linux";
+        const target = url.searchParams.get("target") || "192.168.15.0/24";
+        const script = buildInternalAgentScript(os, url.origin, target);
+        return jsonRes({ os, target, script });
+      }
+
+      if (url.pathname === "/api/v1/probes" && request.method === "GET") {
+        return jsonRes(await listProbes(env));
+      }
+
+      if (url.pathname === "/api/v1/probes/jobs" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const job = await enqueueProbeJob(env, body, actor);
+        return jsonRes(job, 201);
+      }
+
+      const jobGetM = /^\/api\/v1\/probes\/jobs\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
+      if (jobGetM && request.method === "GET") {
+        const job = await getProbeJob(env, jobGetM[1]);
+        if (!job) return jsonRes({ error: { code: "NOT_FOUND", message: "Job não encontrado" } }, 404);
+        const report = job.scan_id ? await getPentestReport(env, job.scan_id) : null;
+        return jsonRes({ job, report });
+      }
+
+      if (url.pathname === "/api/v1/history" && request.method === "GET") {
+        const history = await listPentestHistory(env);
+        return jsonRes(history);
+      }
+
+      const histMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
+      if (histMatch && request.method === "GET") {
+        const report = await getPentestReport(env, histMatch[1]);
+        if (!report) {
+          return jsonRes({ error: { code: "NOT_FOUND", message: "Laudo completo não encontrado (scan legado sem snapshot completo no KV)." } }, 404);
+        }
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/promote-grc" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        if (!body?.title && !body?.id) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Payload inválido: informe 'title' ou 'id' do achado");
+        }
+        if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") {
+          throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "SOC_SVC Service Binding indisponível");
+        }
+        const bodyText = JSON.stringify(body);
+        let fwdHeaders;
+        if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
+          fwdHeaders = await signPurpleBridgeHeaders(actor, bodyText, env.INTERNAL_BRIDGE_SECRET);
+        } else if (env?.ENV_MODE === "local-demo") {
+          fwdHeaders = {
+            "Content-Type": "application/json",
+            "X-Crusader-Demo-Actor": `soc_lead:${actor.subject_id || "offence-local"}`,
+            "X-Crusader-Demo-MFA": "true",
+            "X-Crusader-Demo-Auth-Time": String(Math.floor(Date.now() / 1000)),
+          };
+        } else {
+          throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "INTERNAL_BRIDGE_SECRET não configurada para ponte Purple Team");
+        }
+        const socRes = await env.SOC_SVC.fetch(
+          new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/pentest/promote-risk", {
+            method: "POST",
+            headers: fwdHeaders,
+            body: bodyText,
+          })
+        );
+        const socJson = await socRes.json().catch(() => ({}));
+        return jsonRes({ bridged_via: "SOC_SVC", ...socJson }, socRes.status);
+      }
+
+      return jsonRes({ error: { code: "NOT_FOUND", message: "Route not found", trace_id: traceId } }, 404);
+    } catch (err) {
+      if (err instanceof AppError) {
+        return jsonRes({ error: { code: err.code, message: err.message, trace_id: traceId } }, err.status);
+      }
+      return jsonRes({ error: { code: "INTERNAL_ERROR", message: "Erro interno inesperado", trace_id: traceId } }, 500);
+    }
+  },
+};

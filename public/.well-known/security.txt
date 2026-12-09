@@ -1,0 +1,4 @@
+Contact: mailto:security@crusader-ciber.local
+Preferred-Languages: pt-BR, en
+Expires: 2027-12-31T23:59:59.000Z
+Policy: https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev/projeto

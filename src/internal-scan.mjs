@@ -1,0 +1,647 @@
+import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
+
+export const PORT_SERVICE_NAMES = {
+  21: "FTP",
+  22: "SSH",
+  23: "Telnet",
+  25: "SMTP",
+  53: "DNS",
+  80: "HTTP",
+  110: "POP3",
+  135: "MSRPC",
+  139: "NetBIOS-SSN",
+  143: "IMAP",
+  443: "HTTPS",
+  445: "SMB (Microsoft-DS)",
+  993: "IMAPS",
+  995: "POP3S",
+  1433: "MSSQL",
+  1521: "Oracle DB",
+  2375: "Docker API (No TLS)",
+  2376: "Docker API (TLS)",
+  3000: "Node/App HTTP",
+  3306: "MySQL/MariaDB",
+  3389: "RDP",
+  5000: "HTTP/Registry",
+  5432: "PostgreSQL",
+  5900: "VNC",
+  6379: "Redis",
+  8000: "HTTP Alt",
+  8080: "HTTP Proxy/App",
+  8443: "HTTPS Alt",
+  8788: "Crusader SOC Local",
+  8789: "Crusader Offence Local",
+  9000: "Portainer/App",
+  9090: "Prometheus/Web",
+  9200: "Elasticsearch",
+  27017: "MongoDB",
+};
+
+const PORT_RISK_DB = {
+  21: { sev: "high", name: "FTP", owasp: "A02:2021 Cleartext Protocol", title: "FTP (21) exposto na rede interna — credenciais em texto claro", rem: "Substitua FTP por SFTP (SSH) ou FTPS e bloqueie a porta 21 no firewall interno." },
+  22: { sev: "low", name: "SSH", owasp: "A07:2021 Access Control", title: "SSH (22) acessível — verificar autenticação por chave e desabilitar root", rem: "Desabilite PasswordAuthentication e PermitRootLogin; restrinja SSH à VLAN de gerência/bastion." },
+  23: { sev: "critical", name: "Telnet", owasp: "A02:2021 Cleartext Protocol", title: "Telnet (23) aberto — administração remota sem criptografia", rem: "Desative Telnet imediatamente e migre para SSHv2." },
+  135: { sev: "medium", name: "MSRPC", owasp: "MITRE T1021", title: "Microsoft RPC (135) exposto na rede interna", rem: "Segmente portas RPC entre estações de trabalho (microssegmentação)." },
+  139: { sev: "medium", name: "NetBIOS", owasp: "MITRE T1021.002", title: "NetBIOS Session (139) ativo — superfície legada de enumeração", rem: "Desabilite NetBIOS sobre TCP/IP nos adaptadores Windows." },
+  445: { sev: "high", name: "SMB", owasp: "MITRE T1021.002 · Lateral Movement", title: "SMB (445) exposto — principal vetor de Ransomware e movimento lateral (EternalBlue/Pass-the-Hash)", rem: "Desative SMBv1, exija SMB Signing, bloqueie SMB estação-para-estação no firewall de host." },
+  1433: { sev: "high", name: "MSSQL", owasp: "A01:2021 Exposed Database", title: "Microsoft SQL Server (1433) acessível na rede", rem: "Isole bancos de dados em sub-rede dedicada acessível apenas pelos servidores de aplicação." },
+  2375: { sev: "critical", name: "Docker API", owasp: "MITRE T1610 · Container Escape", title: "Docker Daemon API (2375) exposto SEM TLS — RCE imediato como root", rem: "Feche a porta 2375 imediatamente; use apenas socket Unix local ou porta 2376 com mTLS." },
+  3306: { sev: "high", name: "MySQL/MariaDB", owasp: "A01:2021 Exposed Database", title: "MySQL/MariaDB (3306) exposto na rede", rem: "Restrinja bind-address a 127.0.0.1 ou VLAN privada da aplicação + TLS obrigatório." },
+  3389: { sev: "high", name: "RDP", owasp: "MITRE T1021.001 · Remote Services", title: "RDP (3389) aberto — alvo prioritário de brute-force e movimento lateral", rem: "Exija NLA + MFA, remova exposição direta e force acesso via Bastion/Zero Trust." },
+  5432: { sev: "high", name: "PostgreSQL", owasp: "A01:2021 Exposed Database", title: "PostgreSQL (5432) exposto na rede", rem: "Configure pg_hba.conf restrito aos IPs das aplicações com scram-sha-256 e SSL." },
+  5900: { sev: "high", name: "VNC", owasp: "A07:2021 Weak Remote Access", title: "VNC (5900) exposto na rede interna", rem: "Desative VNC direto ou encapsule exclusivamente sobre túnel SSH/VPN autenticada." },
+  6379: { sev: "critical", name: "Redis", owasp: "A01:2021 Unauthenticated Service", title: "Redis (6379) exposto — risco de leitura de cache/sessões e RCE", rem: "Habilite ACL/requirepass, protected-mode yes e remova exposição fora do host/VPC." },
+  9200: { sev: "high", name: "Elasticsearch", owasp: "A01:2021 Data Exposure", title: "Elasticsearch HTTP (9200) acessível na rede", rem: "Ative X-Pack Security + TLS e restrinja acesso por firewall interno." },
+  27017: { sev: "critical", name: "MongoDB", owasp: "A01:2021 Exposed Database", title: "MongoDB (27017) exposto — risco crítico de dump completo de dados", rem: "Ative authorization: enabled, TLS e isole na rede privada de dados." },
+};
+
+const SEVERITY_DEDUCTION = { critical: 25, high: 15, medium: 7, low: 3, info: 0 };
+
+function computeScore(findings) {
+  let score = 100;
+  for (const f of findings) score -= SEVERITY_DEDUCTION[f.severity] ?? 3;
+  const bounded = Math.max(0, Math.min(100, score));
+  const grade = bounded >= 95 ? "A+" : bounded >= 85 ? "A" : bounded >= 75 ? "B" : bounded >= 60 ? "C" : bounded >= 40 ? "D" : "F";
+  return { score: bounded, grade };
+}
+
+/**
+ * Pure-ESM Nmap XML parser (extracts hosts, open TCP/UDP ports, service names, products/versions, banners).
+ */
+export function parseNmapXml(xmlText) {
+  const xml = String(xmlText || "");
+  if (!/<nmaprun\b/i.test(xml) && !/<host\b/i.test(xml)) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Formato Nmap XML inválido (esperado <nmaprun> ou <host>)");
+  }
+  const hosts = [];
+  const hostBlocks = [...xml.matchAll(/<host\b[^>]*>([\s\S]*?)<\/host>/gi)];
+  for (const hb of hostBlocks) {
+    const block = hb[1];
+    const addrMatch = /<address\b[^>]*\baddr="([^"]+)"/i.exec(block);
+    const ip = addrMatch ? addrMatch[1] : "unknown";
+    const hnMatch = /<hostname\b[^>]*\bname="([^"]+)"/i.exec(block);
+    const hostname = hnMatch ? hnMatch[1] : null;
+    const ports = [];
+    const portBlocks = [...block.matchAll(/<port\b([^>]*)>([\s\S]*?)<\/port>/gi)];
+    for (const pb of portBlocks) {
+      const pAttrs = pb[1];
+      const pBody = pb[2];
+      const stateM = /<state\b[^>]*\bstate="([^"]+)"/i.exec(pBody);
+      if (!stateM || stateM[1].toLowerCase() !== "open") continue;
+      const portId = Number((/\bportid="(\d+)"/i.exec(pAttrs) || [])[1] || 0);
+      const proto = (/\bprotocol="([^"]+)"/i.exec(pAttrs) || [])[1] || "tcp";
+      const svcM = /<service\b([^>]*)\/?>/i.exec(pBody);
+      const svcAttrs = svcM ? svcM[1] : "";
+      const service = (/\bname="([^"]+)"/i.exec(svcAttrs) || [])[1] || PORT_SERVICE_NAMES[portId] || "unknown";
+      const product = (/\bproduct="([^"]+)"/i.exec(svcAttrs) || [])[1] || "";
+      const version = (/\bversion="([^"]+)"/i.exec(svcAttrs) || [])[1] || "";
+      const banner = [product, version].filter(Boolean).join(" ").trim();
+      if (portId > 0) ports.push({ port: portId, proto, service, banner });
+    }
+    hosts.push({ ip, hostname, open_ports: ports });
+  }
+  return hosts;
+}
+
+/**
+ * Nuclei JSON / JSONL parser.
+ */
+export function parseNucleiJson(rawText) {
+  const txt = String(rawText || "").trim();
+  let items = [];
+  if (txt.startsWith("[")) {
+    items = JSON.parse(txt);
+  } else {
+    items = txt
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Nenhum achado Nuclei válido encontrado");
+  }
+  return items.slice(0, 100).map((it, idx) => {
+    const sev = String(it?.info?.severity || it?.severity || "medium").toLowerCase();
+    const normSev = ["critical", "high", "medium", "low", "info"].includes(sev) ? sev : "medium";
+    return {
+      id: `NUCLEI-${String(it["template-id"] || it.templateID || idx + 1).toUpperCase().slice(0, 32)}`,
+      severity: normSev,
+      owasp: (it?.info?.classification?.["cve-id"] || [])[0] || "Nuclei Template Match",
+      title: String(it?.info?.name || it["template-id"] || "Achado Nuclei"),
+      evidence: `${it["matched-at"] || it.host || "-"} ${it["matcher-name"] ? `(${it["matcher-name"]})` : ""}`.trim(),
+      remediation: String(it?.info?.remediation || "Aplique o patch do fabricante ou restrinja a superfície exposta."),
+      verification_status: "CONFIRMED",
+      evidence_score: 95,
+    };
+  });
+}
+
+export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = {}, meta = {}) {
+  const findings = [];
+  const openPortSet = new Set();
+  let totalOpenPorts = 0;
+
+  const normalizedHosts = hosts.map((h) => {
+    const hostPorts = (Array.isArray(h.open_ports) ? h.open_ports : []).map((p) => {
+      const portNum = Number(p.port);
+      const risk = PORT_RISK_DB[portNum];
+      const serviceName =
+        p.service && !String(p.service).startsWith("port-")
+          ? p.service
+          : PORT_SERVICE_NAMES[portNum] || `tcp/${portNum}`;
+      return {
+        port: portNum,
+        proto: p.proto || "tcp",
+        service: serviceName,
+        banner: String(p.banner || "").trim(),
+        http_title: p.http_title ? String(p.http_title).trim() : null,
+        verified_vuln: p.verified_vuln || null,
+        risk_level: p.verified_vuln ? "critical" : risk?.sev || "info",
+      };
+    });
+    return {
+      ip: h.ip || "unknown",
+      hostname: h.hostname || null,
+      open_ports: hostPorts,
+    };
+  });
+
+  for (const h of normalizedHosts) {
+    for (const p of h.open_ports) {
+      totalOpenPorts += 1;
+      const portNum = p.port;
+      openPortSet.add(portNum);
+      const risk = PORT_RISK_DB[portNum];
+
+      // 1. Confirmed protocol-level active verification probes (Redis PONG, Docker /version, Elastic cluster, etc.)
+      if (p.verified_vuln === "REDIS_UNAUTH_PONG") {
+        findings.push({
+          id: `NET-VERIFIED-REDIS-UNAUTH`,
+          severity: "critical",
+          owasp: "A01:2021 Broken Access Control (Confirmed)",
+          title: `${h.ip}:${portNum} — Redis SEM AUTENTICAÇÃO CONFIRMADO (+PONG)`,
+          evidence: `Probe seguro PING retornou +PONG sem senha em ${h.ip}:${portNum}`,
+          remediation: "Configure ACL / requirepass forte no Redis e faça bind apenas em 127.0.0.1.",
+          verification_status: "CONFIRMED",
+          evidence_score: 100,
+        });
+      } else if (p.verified_vuln === "DOCKER_UNAUTH_API") {
+        findings.push({
+          id: `NET-VERIFIED-DOCKER-RCE`,
+          severity: "critical",
+          owasp: "MITRE T1610 · Container Escape (Confirmed)",
+          title: `${h.ip}:${portNum} — Docker API SEM TLS/AUTH CONFIRMADO (RCE Root)`,
+          evidence: `GET /version retornou JSON da Engine Docker em ${h.ip}:${portNum} (${p.banner})`,
+          remediation: "Desative tcp://0.0.0.0:2375 imediatamente; use socket Unix ou mTLS na porta 2376.",
+          verification_status: "CONFIRMED",
+          evidence_score: 100,
+        });
+      } else if (p.verified_vuln === "ELASTIC_UNAUTH_CLUSTER") {
+        findings.push({
+          id: `NET-VERIFIED-ELASTIC-UNAUTH`,
+          severity: "critical",
+          owasp: "A01:2021 Exposed Data Store (Confirmed)",
+          title: `${h.ip}:${portNum} — Elasticsearch SEM AUTENTICAÇÃO CONFIRMADO`,
+          evidence: `GET / expôs metadados do cluster sem login em ${h.ip}:${portNum} (${p.banner})`,
+          remediation: "Habilite xpack.security.enabled: true + TLS imediatamente.",
+          verification_status: "CONFIRMED",
+          evidence_score: 100,
+        });
+      } else if (risk) {
+        findings.push({
+          id: `NET-PORT-${portNum}`,
+          severity: risk.sev,
+          owasp: risk.owasp,
+          title: `${h.ip}${h.hostname ? ` (${h.hostname})` : ""}:${portNum}/${p.proto} — ${risk.title}`,
+          evidence: `Host ${h.ip} porta ${portNum}/${p.proto} ABERTA (${p.service}${p.banner ? ` · ${p.banner}` : ""})`,
+          remediation: risk.rem,
+          verification_status: "CONFIRMED",
+          evidence_score: 96,
+        });
+      }
+
+      // 2. Outdated / EOL service banners
+      const b = String(p.banner || "");
+      if (/(OpenSSH[_/\s]+[4-7]\.|Apache\/2\.2|IIS\/[67]\.|vsftpd\s+2\.3\.4|SMBv1|PHP\/[57]\.)/i.test(b)) {
+        findings.push({
+          id: `NET-OUTDATED-BANNER-${portNum}`,
+          severity: "high",
+          owasp: "A06:2021 Vulnerable & Outdated Components",
+          title: `Serviço obsoleto/vulnerável detectado em ${h.ip}:${portNum} (${b})`,
+          evidence: `Banner real capturado: ${b}`,
+          remediation: "Atualize o serviço para versão suportada e valide CVEs aplicáveis.",
+          verification_status: "CONFIRMED",
+          evidence_score: 94,
+        });
+      }
+
+      // 3. Exposed unencrypted internal admin/web panels on HTTP
+      if (p.http_title && /(admin|login|jenkins|kibana|grafana|portainer|phpmyadmin|router|mikrotik|tomcat|swagger|dashboard)/i.test(p.http_title)) {
+        findings.push({
+          id: `NET-HTTP-PANEL-${portNum}`,
+          severity: "medium",
+          owasp: "A05:2021 Security Misconfiguration",
+          title: `Painel/interface administrativa exposta em ${h.ip}:${portNum} ("${p.http_title}")`,
+          evidence: `HTTP Title: "${p.http_title}" · Banner: ${p.banner || "HTTP"}`,
+          remediation: "Restrinja painéis administrativos à VLAN de gerência / Zero Trust + MFA e force HTTPS.",
+          verification_status: "CONFIRMED",
+          evidence_score: 92,
+        });
+      }
+    }
+  }
+
+  // Compose Internal Network Attack Chains
+  const chains = [];
+  if (openPortSet.has(445) && openPortSet.has(3389)) {
+    chains.push({
+      chain_id: "CHAIN-INTERNAL-RANSOMWARE-LATERAL",
+      severity: "critical",
+      mitre: "T1021.002 → T1021.001 → T1486",
+      title: "Corredor de Ransomware & Movimento Lateral (SMB 445 + RDP 3389 expostos na LAN)",
+      steps: [
+        "1. Enumeração de compartilhamentos/AD via SMB (porta 445) na rede interna",
+        "2. Reuso de credenciais / Pass-the-Hash para login interativo via RDP (porta 3389)",
+        "3. Propagação lateral de ransomware em múltiplos servidores internos",
+      ],
+    });
+  }
+  if (openPortSet.has(2375)) {
+    chains.push({
+      chain_id: "CHAIN-INTERNAL-CONTAINER-ESCAPE",
+      severity: "critical",
+      mitre: "T1610 → T1611",
+      title: "Execução Remota como Root via Docker API (2375) sem Autenticação",
+      steps: [
+        "1. Conexão direta à porta TCP 2375 sem mTLS",
+        "2. Criação de container privilegiado montando '/' do host",
+        "3. Comprometimento total (root) do servidor de infraestrutura",
+      ],
+    });
+  }
+  if ([1433, 3306, 5432, 6379, 27017, 9200].some((p) => openPortSet.has(p))) {
+    chains.push({
+      chain_id: "CHAIN-INTERNAL-DATA-EXFIL",
+      severity: "high",
+      mitre: "T1046 → T1005",
+      title: "Exposição Direta de Bancos de Dados na Rede Interna (Risco LGPD Art. 48)",
+      steps: [
+        "1. Descoberta de portas de banco/cache abertas na LAN (SQL/Postgres/Redis/Mongo/Elastic)",
+        "2. Acesso direto a partir de estação comprometida sem segmentação de VLAN",
+        "3. Extração em massa de dados pessoais/corporativos",
+      ],
+    });
+  }
+  if (openPortSet.has(23) || openPortSet.has(21)) {
+    chains.push({
+      chain_id: "CHAIN-INTERNAL-CLEARTEXT-SNIFF",
+      severity: "high",
+      mitre: "T1040 → T1078",
+      title: "Captura de Credenciais em Texto Claro na Rede Interna (Telnet/FTP)",
+      steps: [
+        "1. Tráfego Telnet (23) ou FTP (21) trafega senhas sem criptografia na LAN",
+        "2. Interceptação passiva (sniffing/ARP) recupera credenciais administrativas",
+        "3. Elevação de privilégio e pivoteamento lateral",
+      ],
+    });
+  }
+
+  const { score, grade } = computeScore(findings);
+  return {
+    scan_id: randomId("int"),
+    scan_type: "internal",
+    source_format: sourceKind,
+    target: targetLabel,
+    hosts_scanned: normalizedHosts.length,
+    ips_probed: meta.ips_probed ?? normalizedHosts.length,
+    duration_ms: meta.duration_ms ?? null,
+    probe_id: meta.probe_id ?? null,
+    total_open_ports: totalOpenPorts,
+    hosts: normalizedHosts,
+    score,
+    grade,
+    coverage_matrix: [
+      { code: "NET-PORT-DISCOVERY", category: "Descoberta de Hosts & Portas TCP (Rede Interna)", status: "TESTED" },
+      { code: "NET-SERVICE-BANNER", category: "Service Fingerprinting, HTTP Titles & Banners", status: "TESTED" },
+      { code: "NET-PROTO-VERIFY", category: "Verificação Segura de Serviços sem Auth (Redis/Docker/Elastic)", status: "TESTED" },
+      { code: "NET-LATERAL-SURFACE", category: "Análise de Movimento Lateral (SMB/RDP/DB/Docker)", status: "TESTED" },
+    ],
+    attack_chains: chains,
+    findings,
+    executed_by: authCtx.subject_id || "red_team",
+    executed_at: new Date().toISOString(),
+  };
+}
+
+export function runInternalImport(body, opts = {}) {
+  const { authCtx = {} } = opts;
+  if (body?.generate_sample === true) {
+    const sampleXml = `<?xml version="1.0"?>
+<nmaprun scanner="nmap" args="nmap -sV -Pn 192.168.15.0/24">
+  <host>
+    <address addr="192.168.15.1" addrtype="ipv4"/>
+    <hostnames><hostname name="GW-ROUTER-01.corp.local"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="80"><state state="open"/><service name="http" product="MikroTik RouterOS"/></port>
+      <port protocol="tcp" portid="443"><state state="open"/><service name="https" product="MikroTik HTTPS"/></port>
+      <port protocol="tcp" portid="53"><state state="open"/><service name="domain" product="ISC BIND"/></port>
+    </ports>
+  </host>
+  <host>
+    <address addr="192.168.15.10" addrtype="ipv4"/>
+    <hostnames><hostname name="DC-TEMPLAR-01.corp.local"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="445"><state state="open"/><service name="microsoft-ds" product="Windows SMB"/></port>
+      <port protocol="tcp" portid="3389"><state state="open"/><service name="ms-wbt-server" product="Microsoft Terminal Services"/></port>
+      <port protocol="tcp" portid="135"><state state="open"/><service name="msrpc"/></port>
+    </ports>
+  </host>
+  <host>
+    <address addr="192.168.15.22" addrtype="ipv4"/>
+    <hostnames><hostname name="APP-DB-01.corp.local"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="7.4"/></port>
+      <port protocol="tcp" portid="6379"><state state="open"/><service name="redis" product="Redis key-value store" version="6.2"/></port>
+      <port protocol="tcp" portid="2375"><state state="open"/><service name="docker" product="Docker Engine API"/></port>
+    </ports>
+  </host>
+  <host>
+    <address addr="192.168.15.50" addrtype="ipv4"/>
+    <hostnames><hostname name="LEGACY-SW-01.corp.local"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="23"><state state="open"/><service name="telnet" product="Cisco IOS telnetd"/></port>
+    </ports>
+  </host>
+</nmaprun>`;
+    const hosts = parseNmapXml(sampleXml);
+    return evaluateInternalHosts(hosts, "192.168.15.0/24 (Lab Nmap Interno)", "nmap_xml_sample", authCtx, { ips_probed: 254 });
+  }
+
+  const format = String(body?.format || "auto").toLowerCase();
+  if (Array.isArray(body?.hosts)) {
+    const target = String(body.subnet || body.target || "Rede Interna (Agente Crusader)").slice(0, 100);
+    return evaluateInternalHosts(body.hosts.slice(0, 256), target, body.source_format || "crusader_agent_json", authCtx, {
+      ips_probed: body.ips_probed ?? body.hosts.length,
+      duration_ms: body.duration_ms ?? null,
+      probe_id: body.probe_id ?? null,
+    });
+  }
+
+  const raw = String(body?.payload || "").trim();
+  if (raw.length < 10) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Cole um Nmap XML, Nuclei JSON ou use o Agente/Red Probe Interno");
+  }
+
+  if (format === "nuclei" || (format === "auto" && (raw.startsWith("{") || raw.startsWith("[")))) {
+    const findings = parseNucleiJson(raw);
+    const { score, grade } = computeScore(findings);
+    return {
+      scan_id: randomId("nuc"),
+      scan_type: "internal",
+      source_format: "nuclei_json",
+      target: String(body?.target || "Importação Nuclei JSON").slice(0, 100),
+      hosts_scanned: new Set(findings.map((f) => f.evidence.split(" ")[0])).size,
+      total_open_ports: findings.length,
+      hosts: [],
+      score,
+      grade,
+      coverage_matrix: [
+        { code: "NUCLEI-TEMPLATES", category: "Importação de Achados Nuclei (CVE/Misconfig)", status: "TESTED" },
+      ],
+      attack_chains: [],
+      findings,
+      executed_by: authCtx.subject_id || "red_team",
+      executed_at: new Date().toISOString(),
+    };
+  }
+
+  const hosts = parseNmapXml(raw);
+  const target = String(body?.target || hosts[0]?.ip || "Importação Nmap XML").slice(0, 100);
+  return evaluateInternalHosts(hosts, target, "nmap_xml", authCtx);
+}
+
+/* ==================== CLOUD <-> LAN RED PROBE JOB QUEUE (KV) ==================== */
+
+const PROBES_INDEX_KEY = "offence:probes:v1";
+const PROBE_JOBS_KEY = "offence:probe_jobs:v1";
+const memoryProbes = new Map();
+
+export async function registerProbeHeartbeat(env, body) {
+  if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
+  const probeId = String(body?.probe_id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+  if (!probeId) throw new AppError(ERROR_CODES.VALIDATION_ERROR, "probe_id obrigatório");
+  const nowIso = new Date().toISOString();
+  const entry = {
+    probe_id: probeId,
+    hostname: String(body?.hostname || probeId).slice(0, 80),
+    local_ips: Array.isArray(body?.local_ips) ? body.local_ips.slice(0, 8) : [],
+    has_nmap: Boolean(body?.has_nmap),
+    os: String(body?.os || "unknown").slice(0, 40),
+    last_seen_at: nowIso,
+  };
+  memoryProbes.set(probeId, entry);
+  try {
+    const prev = (await env.TI_KV.get(PROBES_INDEX_KEY, "json")) || [];
+    const list = Array.isArray(prev) ? prev.filter((p) => p.probe_id !== probeId) : [];
+    list.unshift(entry);
+    await env.TI_KV.put(PROBES_INDEX_KEY, JSON.stringify(list.slice(0, 20)));
+  } catch {
+    // Graceful fallback when Cloudflare Free KV daily write quota (1,000/day) is temporarily reached
+    entry.storage_mode = "memory_fallback_kv_quota";
+  }
+  return entry;
+}
+
+export async function listProbes(env) {
+  if (!env?.TI_KV) return { probes: [] };
+  const raw = (await env.TI_KV.get(PROBES_INDEX_KEY, "json").catch(() => [])) || [];
+  const merged = new Map();
+  for (const p of Array.isArray(raw) ? raw : []) merged.set(p.probe_id, p);
+  for (const [k, v] of memoryProbes.entries()) merged.set(k, v);
+  const nowMs = Date.now();
+  const probes = Array.from(merged.values()).map((p) => {
+    const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));
+    return { ...p, age_seconds: ageSec, online: ageSec <= 180 };
+  });
+  return { probes };
+}
+
+function isValidPrivateRfc1918Target(target) {
+  const s = String(target || "").trim();
+  const singleOrRange = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-(\d{1,3})|\/(\d{1,2}))?$/.exec(s);
+  if (!singleOrRange) return false;
+  const a = Number(singleOrRange[1]);
+  const b = Number(singleOrRange[2]);
+  const c = Number(singleOrRange[3]);
+  const d = Number(singleOrRange[4]);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (singleOrRange[5] !== undefined) {
+    const end = Number(singleOrRange[5]);
+    if (end < d || end > 254) return false;
+  }
+  if (singleOrRange[6] !== undefined) {
+    const bits = Number(singleOrRange[6]);
+    if (bits < 24 || bits > 32) return false;
+  }
+  // Strictly RFC1918 LAN only for remote cloud probes (disallow 127.0.0.0/8 loopback remotely)
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+export async function enqueueProbeJob(env, body, authCtx = {}) {
+  if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
+  if (body?.authorized_scope !== true) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "RoE: marque 'Rede Interna Autorizada' antes de enfileirar scan");
+  }
+  const target = String(body?.target || "").trim();
+  if (!isValidPrivateRfc1918Target(target)) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      "Alvo deve ser IP, faixa ou CIDR /24-/32 privado RFC1918 (10.x, 172.16-31.x, 192.168.x; loopback 127.x bloqueado via nuvem)"
+    );
+  }
+  const job = {
+    job_id: randomId("job"),
+    probe_id: body?.probe_id ? String(body.probe_id).replace(/[^a-zA-Z0-9_-]/g, "") : "any",
+    target,
+    profile: ["fast", "standard", "deep"].includes(body?.profile) ? body.profile : "standard",
+    status: "queued",
+    created_by: authCtx.subject_id || "red_team",
+    created_at: new Date().toISOString(),
+    started_at: null,
+    completed_at: null,
+    scan_id: null,
+    summary: null,
+  };
+  await env.TI_KV.put(`offence:job:${job.job_id}`, JSON.stringify(job), { expirationTtl: 86400 });
+  const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
+  const list = Array.isArray(prev) ? prev : [];
+  list.unshift(job);
+  await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(list.slice(0, 25)));
+  return job;
+}
+
+export async function claimNextProbeJob(env, probeId) {
+  if (!env?.TI_KV) return { job: null };
+  const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
+  const list = Array.isArray(prev) ? prev : [];
+  const idx = list.findIndex((j) => j.status === "queued" && (j.probe_id === "any" || j.probe_id === probeId));
+  if (idx === -1) return { job: null };
+  const job = { ...list[idx], status: "running", probe_id: probeId, started_at: new Date().toISOString() };
+  list[idx] = job;
+  await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(list));
+  await env.TI_KV.put(`offence:job:${job.job_id}`, JSON.stringify(job), { expirationTtl: 86400 });
+  return { job };
+}
+
+export async function completeProbeJob(env, jobId, report, expectedProbeId = null) {
+  if (!env?.TI_KV) return null;
+  const cleanId = String(jobId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  if (!existing) {
+    throw new AppError(ERROR_CODES.NOT_FOUND, "Job de Red Probe não encontrado");
+  }
+  if (existing.status !== "running") {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, `Transição inválida: job está em estado '${existing.status}'`);
+  }
+  if (expectedProbeId && existing.probe_id && existing.probe_id !== expectedProbeId) {
+    throw new AppError(ERROR_CODES.FORBIDDEN, "Ownership inválido: este job pertence a outro Red Probe");
+  }
+  const updated = {
+    ...existing,
+    status: "completed",
+    completed_at: new Date().toISOString(),
+    scan_id: report.scan_id,
+    summary: {
+      hosts_scanned: report.hosts_scanned,
+      ips_probed: report.ips_probed,
+      total_open_ports: report.total_open_ports,
+      grade: report.grade,
+      score: report.score,
+      findings_count: report.findings.length,
+    },
+  };
+  await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });
+  const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
+  if (Array.isArray(prev)) {
+    const nextList = prev.map((j) => (j.job_id === cleanId ? updated : j));
+    await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(nextList));
+  }
+  return updated;
+}
+
+export async function getProbeJob(env, jobId) {
+  if (!env?.TI_KV || !jobId) return null;
+  return env.TI_KV.get(`offence:job:${String(jobId).replace(/[^a-zA-Z0-9_-]/g, "")}`, "json");
+}
+
+export function buildInternalAgentScript(osType, originUrl, subnet = "192.168.15.0/24") {
+  const base = String(originUrl || "https://crusader-offence.crusader-ciber.workers.dev").replace(/\/$/, "");
+  const cleanTarget = String(subnet || "192.168.15.0/24").replace(/[^0-9./,-]/g, "") || "192.168.15.0/24";
+
+  if (osType === "probe") {
+    return [
+      `# Crusader Red Probe — Sensor Permanente na Rede Interna (Autenticado via HMAC-SHA256)`,
+      `# Configure PROBE_HMAC_SECRET no ambiente ou .dev.vars antes de iniciar!`,
+      `cd ./crusader-offence`,
+      `$env:OFFENCE_CLOUD_URL="${base}"`,
+      `$env:PROBE_HMAC_SECRET="<SUA_CHAVE_PROBE_HMAC>"`,
+      `npm run probe`,
+    ].join("\n");
+  }
+
+  if (osType === "windows") {
+    return [
+      `# Crusader Offence — Internal Port Scanner Agent (Windows PowerShell)`,
+      `# Uso autorizado na sua LAN! Defina $env:OPERATOR_ACCESS_KEY antes de executar.`,
+      `$TargetIP = "${cleanTarget.replace(/\/\d+$/, "")}"`,
+      `$ApiKey = $env:OPERATOR_ACCESS_KEY`,
+      `if (-not $ApiKey) { throw "Defina $env:OPERATOR_ACCESS_KEY antes de enviar o relatório." }`,
+      `$Ports = @(21,22,23,53,80,135,139,443,445,1433,2375,3306,3389,5432,5900,6379,8080,8443,9200,27017)`,
+      `$Open = @()`,
+      `foreach ($p in $Ports) {`,
+      `  $tcp = New-Object System.Net.Sockets.TcpClient`,
+      `  $iar = $tcp.BeginConnect($TargetIP, $p, $null, $null)`,
+      `  if ($iar.AsyncWaitHandle.WaitOne(350, $false) -and $tcp.Connected) {`,
+      `    $Open += @{ port = $p; proto = "tcp"; service = "port-$p"; banner = "" }`,
+      `    Write-Host "[ABERTA] \${TargetIP}:\${p}" -ForegroundColor Yellow`,
+      `  }`,
+      `  $tcp.Close()`,
+      `}`,
+      `$Payload = @{ subnet = $TargetIP; hosts = @(@{ ip = $TargetIP; hostname = $env:COMPUTERNAME; open_ports = $Open }) } | ConvertTo-Json -Depth 5`,
+      `Invoke-RestMethod -Method Post -Uri "${base}/api/v1/internal/import" -Headers @{ "Authorization" = "Bearer $ApiKey" } -ContentType "application/json" -Body $Payload`,
+    ].join("\n");
+  }
+
+  return [
+    `# Crusader Offence — Full /24 Subnet Parallel Scanner (Linux/macOS Python 3)`,
+    `# Defina OPERATOR_ACCESS_KEY no ambiente antes de rodar! Ou use Nmap: nmap -sV -T4 -oX scan.xml ${cleanTarget}`,
+    `python3 - <<'PY'`,
+    `import concurrent.futures, ipaddress, json, os, socket, urllib.request`,
+    `api_key = os.environ.get("OPERATOR_ACCESS_KEY", "")`,
+    `assert api_key, "Defina OPERATOR_ACCESS_KEY antes de executar"`,
+    `net = ipaddress.ip_network("${cleanTarget}", strict=False)`,
+    `ports = [21,22,23,53,80,135,139,443,445,1433,2375,3306,3389,5432,5900,6379,8080,8443,9200,27017]`,
+    `def scan_host(ip):`,
+    `    found = []`,
+    `    for p in ports:`,
+    `        s = socket.socket(); s.settimeout(0.28)`,
+    `        if s.connect_ex((ip, p)) == 0:`,
+    `            banner = ""`,
+    `            try: s.settimeout(0.35); banner = s.recv(100).decode("utf-8","ignore").strip()`,
+    `            except Exception: pass`,
+    `            found.append({"port": p, "proto": "tcp", "service": f"port-{p}", "banner": banner})`,
+    `        s.close()`,
+    `    return {"ip": ip, "hostname": None, "open_ports": found} if found else None`,
+    `ips = [str(h) for h in list(net.hosts())[:254]]`,
+    `with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:`,
+    `    hosts = [r for r in ex.map(scan_host, ips) if r]`,
+    `payload = json.dumps({"subnet": "${cleanTarget}", "ips_probed": len(ips), "hosts": hosts}).encode()`,
+    `req = urllib.request.Request("${base}/api/v1/internal/import", data=payload, headers={"Content-Type":"application/json","Authorization":f"Bearer {api_key}"})`,
+    `print(urllib.request.urlopen(req, timeout=20).read().decode())`,
+    `PY`,
+  ].join("\n");
+}
