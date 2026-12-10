@@ -22,6 +22,7 @@ function makeProdEnv() {
     ENV_MODE: "production",
     TI_KV: makeMemKv(),
     OPERATOR_ACCESS_KEY: "test-operator-secret-key-32-bytes-minimum",
+    AGENT_IMPORT_TOKEN: "test-agent-import-only-token-32-bytes-min",
     PROBE_HMAC_SECRET: "test-probe-hmac-secret-32-bytes-minimum",
     INTERNAL_BRIDGE_SECRET: "test-bridge-hmac-secret-32-bytes-minimum",
   };
@@ -155,4 +156,44 @@ test("P0-2: Red Probe routes enforce HMAC-SHA256 signature, strict job state/own
     env
   );
   assert.equal(okComplete.status, 200);
+});
+
+test("P0-3: AGENT_IMPORT_TOKEN works ONLY on /api/v1/internal/import and is denied (401) on DAST, probes & promote-grc", async () => {
+  const env = makeProdEnv();
+  const agentHdrs = { "Content-Type": "application/json", Authorization: `Bearer ${env.AGENT_IMPORT_TOKEN}` };
+
+  // Allowed on /api/v1/internal/import
+  const okImp = await worker.fetch(
+    new Request("https://offence.example/api/v1/internal/import", {
+      method: "POST",
+      headers: agentHdrs,
+      body: JSON.stringify({ subnet: "192.168.1.0/24", hosts: [{ ip: "192.168.1.10", open_ports: [{ port: 6379, proto: "tcp", service: "redis" }] }] }),
+    }),
+    env
+  );
+  assert.equal(okImp.status, 200);
+
+  // Denied on /api/v1/dast, /api/v1/probes, /api/v1/promote-grc
+  const denyProbes = await worker.fetch(new Request("https://offence.example/api/v1/probes", { headers: agentHdrs }), env);
+  assert.equal(denyProbes.status, 401);
+
+  const denyDast = await worker.fetch(
+    new Request("https://offence.example/api/v1/dast", {
+      method: "POST",
+      headers: agentHdrs,
+      body: JSON.stringify({ url: "https://example.com", authorized_scope: true }),
+    }),
+    env
+  );
+  assert.equal(denyDast.status, 401);
+
+  const denyBridge = await worker.fetch(
+    new Request("https://offence.example/api/v1/promote-grc", {
+      method: "POST",
+      headers: agentHdrs,
+      body: JSON.stringify({ title: "lateral attempt", severity: "high" }),
+    }),
+    env
+  );
+  assert.equal(denyBridge.status, 401);
 });

@@ -596,10 +596,10 @@ export function buildInternalAgentScript(osType, originUrl, subnet = "192.168.15
   if (osType === "windows") {
     return [
       `# Crusader Offence — Internal Port Scanner Agent (Windows PowerShell)`,
-      `# Uso autorizado na sua LAN! Defina $env:OPERATOR_ACCESS_KEY antes de executar.`,
+      `# Uso autorizado na sua LAN! Defina $env:AGENT_IMPORT_TOKEN (escopo mínimo: somente importação).`,
       `$TargetIP = "${cleanTarget.replace(/\/\d+$/, "")}"`,
-      `$ApiKey = $env:OPERATOR_ACCESS_KEY`,
-      `if (-not $ApiKey) { throw "Defina $env:OPERATOR_ACCESS_KEY antes de enviar o relatório." }`,
+      `$ApiKey = $env:AGENT_IMPORT_TOKEN`,
+      `if (-not $ApiKey) { throw "Defina $env:AGENT_IMPORT_TOKEN (token dedicado de importação, nunca a chave mestra)." }`,
       `$Ports = @(21,22,23,53,80,135,139,443,445,1433,2375,3306,3389,5432,5900,6379,8080,8443,9200,27017)`,
       `$Open = @()`,
       `foreach ($p in $Ports) {`,
@@ -618,11 +618,11 @@ export function buildInternalAgentScript(osType, originUrl, subnet = "192.168.15
 
   return [
     `# Crusader Offence — Full /24 Subnet Parallel Scanner (Linux/macOS Python 3)`,
-    `# Defina OPERATOR_ACCESS_KEY no ambiente antes de rodar! Ou use Nmap: nmap -sV -T4 -oX scan.xml ${cleanTarget}`,
+    `# Defina AGENT_IMPORT_TOKEN (escopo mínimo: somente importação)! Ou use Nmap: nmap -sV -T4 -oX scan.xml ${cleanTarget}`,
     `python3 - <<'PY'`,
     `import concurrent.futures, ipaddress, json, os, socket, urllib.request`,
-    `api_key = os.environ.get("OPERATOR_ACCESS_KEY", "")`,
-    `assert api_key, "Defina OPERATOR_ACCESS_KEY antes de executar"`,
+    `api_key = os.environ.get("AGENT_IMPORT_TOKEN", "")`,
+    `assert api_key, "Defina AGENT_IMPORT_TOKEN (nunca use a chave mestra do operador em hosts da LAN)"`,
     `net = ipaddress.ip_network("${cleanTarget}", strict=False)`,
     `ports = [21,22,23,53,80,135,139,443,445,1433,2375,3306,3389,5432,5900,6379,8080,8443,9200,27017]`,
     `def scan_host(ip):`,

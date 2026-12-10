@@ -1,10 +1,12 @@
 import {
+  checkNativeOrEdgeRateLimit,
   checkRateLimit,
   clearOperatorSessionCookie,
   createOperatorSessionCookie,
   resolveActor,
   signPurpleBridgeHeaders,
   timingSafeEqualStr,
+  verifyAgentImportToken,
   verifyProbeRequest,
 } from "./auth.mjs";
 import {
@@ -82,7 +84,8 @@ export default {
 
       // Operator Login / Logout (HttpOnly, SameSite=Strict HMAC session cookie)
       if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
-        if (!checkRateLimit(`login:${clientIp}`, 10)) {
+        const allowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `login:${clientIp}`, 10);
+        if (!allowed) {
           return jsonRes({ error: { code: "RATE_LIMITED", message: "Muitas tentativas de login. Aguarde 1 minuto." } }, 429);
         }
         const expectedKey = env?.OPERATOR_ACCESS_KEY;
@@ -147,6 +150,23 @@ export default {
         }
       }
 
+      // Least-privilege LAN Agent import route: accepts dedicated AGENT_IMPORT_TOKEN ONLY on /api/v1/internal/import
+      if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
+        const importActor = (await resolveActor(request, env)).authenticated
+          ? await resolveActor(request, env)
+          : await verifyAgentImportToken(request, env);
+        if (!importActor || !importActor.authenticated) {
+          throw new AppError(
+            ERROR_CODES.UNAUTHENTICATED,
+            "Autenticação obrigatória (Sessão Operador ou AGENT_IMPORT_TOKEN dedicado)"
+          );
+        }
+        const body = await request.json().catch(() => ({}));
+        const report = runInternalImport(body, { authCtx: importActor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
       // Human / Operator identity resolution (fail-closed!)
       const actor = await resolveActor(request, env);
 
@@ -195,13 +215,6 @@ export default {
       if (url.pathname === "/api/v1/jwt-audit" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = runJwtAudit(body, { authCtx: actor });
-        await saveScanHistory(env, report);
-        return jsonRes(report);
-      }
-
-      if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const report = runInternalImport(body, { authCtx: actor });
         await saveScanHistory(env, report);
         return jsonRes(report);
       }

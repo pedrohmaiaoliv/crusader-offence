@@ -73,6 +73,36 @@ export function checkRateLimit(bucketKey, maxPerMinute = 30) {
   return true;
 }
 
+export async function checkNativeOrEdgeRateLimit(limiterBinding, bucketKey, maxPerMinute = 30) {
+  if (limiterBinding && typeof limiterBinding.limit === "function") {
+    try {
+      const { success } = await limiterBinding.limit({ key: String(bucketKey || "global") });
+      return Boolean(success);
+    } catch {
+      // fall through
+    }
+  }
+  return checkRateLimit(bucketKey, maxPerMinute);
+}
+
+export async function verifyAgentImportToken(request, env) {
+  const secret = env?.AGENT_IMPORT_TOKEN;
+  if (!secret || secret.length < 16) return null;
+  const authHdr = request.headers.get("Authorization") || "";
+  if (!authHdr.startsWith("Bearer ")) return null;
+  const token = authHdr.slice(7).trim();
+  if (!token || !(await timingSafeEqualStr(token, secret))) return null;
+  return {
+    authenticated: true,
+    auth_mode: "agent_import_token",
+    email: null,
+    subject_id: "lan-import-agent",
+    role: "import_only_agent",
+    mfa_verified: false,
+    logout_url: null,
+  };
+}
+
 function parseCookies(cookieHeader) {
   const out = {};
   for (const part of String(cookieHeader || "").split(";")) {
@@ -308,7 +338,7 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
 export async function signPurpleBridgeHeaders(actor, bodyText, secret) {
   const ts = String(Math.floor(Date.now() / 1000));
   const sub = String(actor?.subject_id || actor?.email || "red_team").replace(/[^a-zA-Z0-9._@:-]/g, "").slice(0, 64);
-  const role = "soc_lead";
+  const role = "grc_officer";
   const bodyHash = await sha256Hex(bodyText || "");
   const sig = await hmacSha256B64Url(secret, `bridge.v1.${role}.${sub}.${ts}.${bodyHash}`);
   return {
