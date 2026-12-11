@@ -60,7 +60,7 @@ export default {
         if (!h.has("Content-Security-Policy")) {
           h.set(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
           );
         }
         return new Response(assetRes.body, { status: assetRes.status, statusText: assetRes.statusText, headers: h });
