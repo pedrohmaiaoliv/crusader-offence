@@ -20,6 +20,7 @@ import {
   runInternalImport,
 } from "./internal-scan.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
+import { getDomainOwnershipStatus, verifyDomainOwnershipDnsTxt } from "./ownership.mjs";
 import { getPentestReport, listPentestHistory, runDastScan, runSastScan, saveScanHistory } from "./pentest.mjs";
 import { runExternalRecon, runJwtAudit } from "./recon.mjs";
 
@@ -191,6 +192,18 @@ export default {
 
       if (!checkRateLimit(`api:${actor.subject_id}:${clientIp}`, 60)) {
         return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de requisições por minuto excedido" } }, 429);
+      }
+
+      if (url.pathname === "/api/v1/targets/ownership-challenge" && request.method === "GET") {
+        const targetParam = url.searchParams.get("url") || url.searchParams.get("domain") || "";
+        return jsonRes(await getDomainOwnershipStatus(env, targetParam));
+      }
+
+      if (url.pathname === "/api/v1/targets/verify-ownership" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const target = body?.url || body?.domain || body?.hostname || "";
+        const result = await verifyDomainOwnershipDnsTxt(env, target, { actorId: actor.subject_id });
+        return jsonRes(result);
       }
 
       if (url.pathname === "/api/v1/dast" && request.method === "POST") {

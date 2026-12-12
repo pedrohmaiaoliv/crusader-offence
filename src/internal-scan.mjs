@@ -57,6 +57,103 @@ const PORT_RISK_DB = {
 
 const SEVERITY_DEDUCTION = { critical: 25, high: 15, medium: 7, low: 3, info: 0 };
 
+/**
+ * Curated Banner -> Real CVE / CISA KEV vulnerability matcher for internal & Nmap scans.
+ */
+const BANNER_CVE_SIGNATURES = [
+  {
+    cve_id: "CVE-2024-6387",
+    cvss: 8.1,
+    severity: "critical",
+    cisa_kev: false,
+    re: /OpenSSH[_/\s]+(?:8\.[5-9]|9\.[0-7])(?:p\d+)?\b/i,
+    title: "OpenSSH vulnerável a regreSSHion (RCE remoto não autenticado via race condition glibc)",
+    remediation: "Atualize imediatamente para OpenSSH >= 9.8p1 ou aplique o patch da distribuição.",
+  },
+  {
+    cve_id: "CVE-2021-41773",
+    cvss: 9.8,
+    severity: "critical",
+    cisa_kev: true,
+    re: /Apache(?:\/|\s+httpd\s+)2\.4\.(?:49|50)\b/i,
+    title: "Apache HTTP Server 2.4.49/2.4.50 — Path Traversal & RCE (CISA KEV)",
+    remediation: "Atualize o Apache HTTP Server para >= 2.4.51 imediatamente.",
+  },
+  {
+    cve_id: "CVE-2011-2523",
+    cvss: 9.8,
+    severity: "critical",
+    cisa_kev: false,
+    re: /vsftpd\s+2\.3\.4\b/i,
+    title: "vsftpd 2.3.4 Backdoor Command Execution (RCE crítico)",
+    remediation: "Remova vsftpd 2.3.4 imediatamente e migre para SFTP.",
+  },
+  {
+    cve_id: "CVE-2022-0543",
+    cvss: 10.0,
+    severity: "critical",
+    cisa_kev: true,
+    re: /Redis\s+(?:5\.|6\.[0-2]\.|7\.0\.0)\b/i,
+    title: "Redis Lua Sandbox Escape — CVSS 10.0 RCE (CISA KEV em pacotes Debian/Ubuntu)",
+    remediation: "Atualize o Redis e desabilite exposição externa + ative ACL/requirepass.",
+  },
+  {
+    cve_id: "CVE-2024-23897",
+    cvss: 9.8,
+    severity: "critical",
+    cisa_kev: true,
+    re: /Jenkins\s+(?:2\.(?:[0-3]\d\d|4[0-3]\d|44[01]))\b/i,
+    title: "Jenkins CLI Arbitrary File Read → RCE (CISA KEV)",
+    remediation: "Atualize o Jenkins para >= 2.442 / LTS >= 2.426.3 imediatamente.",
+  },
+  {
+    cve_id: "CVE-2017-0144",
+    cvss: 9.8,
+    severity: "critical",
+    cisa_kev: true,
+    re: /(?:SMBv1|Samba\s+3\.)/i,
+    title: "SMBv1 / Samba 3.x exposto — vetor EternalBlue / WannaCry (CISA KEV)",
+    remediation: "Desative SMBv1 imediatamente e atualize Samba/Windows Server.",
+  },
+  {
+    cve_id: "CVE-2019-10149",
+    cvss: 9.8,
+    severity: "critical",
+    cisa_kev: true,
+    re: /Exim\s+4\.(?:8[7-9]|9[01])\b/i,
+    title: "Exim 4.87–4.91 Remote Command Execution como root (CISA KEV)",
+    remediation: "Atualize o Exim para >= 4.92 imediatamente.",
+  },
+  {
+    cve_id: "CVE-2021-23017",
+    cvss: 7.7,
+    severity: "high",
+    cisa_kev: false,
+    re: /nginx\/(?:0\.|1\.(?:[0-9]|1[0-9]|20\.0))\b/i,
+    title: "nginx < 1.20.1 — 1-byte memory overwrite no resolver DNS",
+    remediation: "Atualize o nginx para >= 1.20.1 / 1.21.0+.",
+  },
+  {
+    cve_id: "CVE-2018-15473",
+    cvss: 5.3,
+    severity: "medium",
+    cisa_kev: false,
+    re: /OpenSSH[_/\s]+(?:[4-6]\.|7\.[0-7])(?:p\d+)?\b/i,
+    title: "OpenSSH <= 7.7 — Enumeração de usuários e versão EOL",
+    remediation: "Atualize o OpenSSH para >= 9.8p1.",
+  },
+];
+
+export function matchBannerCves(bannerText) {
+  const b = String(bannerText || "").trim();
+  if (!b) return [];
+  const hits = [];
+  for (const sig of BANNER_CVE_SIGNATURES) {
+    if (sig.re.test(b)) hits.push(sig);
+  }
+  return hits;
+}
+
 function computeScore(findings) {
   let score = 100;
   for (const f of findings) score -= SEVERITY_DEDUCTION[f.severity] ?? 3;
@@ -221,8 +318,24 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
         });
       }
 
-      // 2. Outdated / EOL service banners
+      // 2. Real Banner -> CVE / CISA KEV correlation + Outdated / EOL service banners
       const b = String(p.banner || "");
+      const bannerCves = matchBannerCves(b);
+      for (const cve of bannerCves) {
+        findings.push({
+          id: `NET-CVE-${cve.cve_id}`,
+          severity: cve.severity,
+          owasp: `A06:2021 Vulnerable Components · ${cve.cve_id}${cve.cisa_kev ? " · CISA KEV" : ""}`,
+          cve_id: cve.cve_id,
+          cvss: cve.cvss,
+          cisa_kev: cve.cisa_kev,
+          title: `${h.ip}:${portNum} — ${cve.cve_id} (CVSS ${cve.cvss}) · ${cve.title}`,
+          evidence: `Banner real capturado em ${h.ip}:${portNum}: ${b}${cve.cisa_kev ? " · PRESENTE NO CATÁLOGO CISA KEV" : ""}`,
+          remediation: cve.remediation,
+          verification_status: "CONFIRMED",
+          evidence_score: 97,
+        });
+      }
       if (/(OpenSSH[_/\s]+[4-7]\.|Apache\/2\.2|IIS\/[67]\.|vsftpd\s+2\.3\.4|SMBv1|PHP\/[57]\.)/i.test(b)) {
         findings.push({
           id: `NET-OUTDATED-BANNER-${portNum}`,

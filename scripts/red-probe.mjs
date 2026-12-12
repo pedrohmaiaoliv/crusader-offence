@@ -7,6 +7,7 @@
  * - Heartbeats every 60s (instead of 3s) to avoid KV write exhaustion; polls every 6s read-only
  * - Local RFC1918-only guardrail (rejects 127.x and public IPs from remote jobs)
  */
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -50,6 +51,16 @@ const ALLOWED_PREFIXES = (process.env.PROBE_ALLOWED_PREFIXES || "")
 
 let lastHeartbeatAt = 0;
 
+function detectNmapInstalled() {
+  try {
+    const res = spawnSync("nmap", ["--version"], { encoding: "utf8", timeout: 2500 });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+const HAS_NMAP = detectNmapInstalled();
+
 function isSafeRemoteLanTarget(target) {
   const s = String(target || "").trim();
   if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)[0-9./-]+$/.test(s)) return false;
@@ -78,7 +89,7 @@ async function maybeHeartbeat(force = false) {
     hostname: os.hostname(),
     local_ips: subnets.map((s) => `${s.ip} (${s.cidr24})`),
     os: `${os.platform()}-${os.arch()}`,
-    has_nmap: false,
+    has_nmap: HAS_NMAP,
   });
   if (!res.ok) {
     throw new Error(`Heartbeat rejeitado (HTTP ${res.status})`);

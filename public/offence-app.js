@@ -628,7 +628,45 @@
         }
       });
 
-      // 3. Web DAST & JWT Audit
+      // 3. Web DAST, DNS TXT Ownership Verification & JWT Audit
+      if (el("btn-verify-ownership")) {
+        el("btn-verify-ownership").addEventListener("click", async () => {
+          const target = el("dast-url").value.trim();
+          const box = el("dast-ownership-status");
+          if (!target) {
+            showToast("Informe uma URL ou domínio antes de verificar posse DNS TXT.", "err");
+            return;
+          }
+          const btn = el("btn-verify-ownership");
+          btn.disabled = true;
+          btn.textContent = "Consultando DoH...";
+          try {
+            const res = await api("/api/v1/targets/verify-ownership", {
+              method: "POST",
+              body: JSON.stringify({ url: target }),
+            });
+            if (box) {
+              box.style.display = "block";
+              box.style.color = res.verified ? "#4ade80" : "#fbbf24";
+              box.textContent = res.verified
+                ? "✓ POSSE VERIFICADA (" + res.method + "): " + res.hostname
+                : "⚠ NÃO VERIFICADO: adicione TXT '" + res.expected_txt_record + "' em " + res.hostname;
+            }
+            showToast(res.instruction || (res.verified ? "Posse verificada!" : "Registro TXT não encontrado."), res.verified ? "ok" : "info");
+          } catch (err) {
+            if (box) {
+              box.style.display = "block";
+              box.style.color = "#fda4af";
+              box.textContent = "Erro verificação DNS TXT: " + err.message;
+            }
+            showToast("DNS TXT: " + err.message, "err");
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "🛡️ Verificar Posse DNS TXT";
+          }
+        });
+      }
+
       el("btn-run-dast").addEventListener("click", async () => {
         const btn = el("btn-run-dast");
         btn.disabled = true;

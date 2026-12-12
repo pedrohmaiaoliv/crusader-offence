@@ -15,6 +15,7 @@ const MAX_CLOCK_SKEW_SEC = 90;
 
 const jwksCache = new Map();
 const rateBuckets = new Map();
+const probeNonceCache = new Map();
 
 function b64urlEncode(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -294,13 +295,18 @@ export async function resolveActor(request, env) {
   };
 }
 
-export async function signProbeHeaders(probeId, method, pathname, bodyText, secret) {
+export async function signProbeHeaders(probeId, method, pathname, bodyText, secret, nonceOpt = null) {
   const ts = String(Math.floor(Date.now() / 1000));
+  const nonce = String(nonceOpt || crypto.randomUUID().replace(/-/g, "").slice(0, 24));
   const bodyHash = await sha256Hex(bodyText || "");
-  const sig = await hmacSha256B64Url(secret, `probe.v1.${probeId}.${ts}.${method.toUpperCase()}.${pathname}.${bodyHash}`);
+  const sig = await hmacSha256B64Url(
+    secret,
+    `probe.v2.${probeId}.${ts}.${nonce}.${method.toUpperCase()}.${pathname}.${bodyHash}`
+  );
   return {
     "X-Crusader-Probe-Id": probeId,
     "X-Crusader-Probe-Ts": ts,
+    "X-Crusader-Probe-Nonce": nonce,
     "X-Crusader-Probe-Sig": sig,
   };
 }
@@ -309,6 +315,7 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
   const secret = env?.PROBE_HMAC_SECRET;
   const probeId = String(request.headers.get("X-Crusader-Probe-Id") || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
   const tsRaw = request.headers.get("X-Crusader-Probe-Ts");
+  const nonceRaw = String(request.headers.get("X-Crusader-Probe-Nonce") || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
   const sig = request.headers.get("X-Crusader-Probe-Sig");
 
   if (!secret || secret.length < 16) return null;
@@ -319,11 +326,44 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
   if (!Number.isFinite(ts) || Math.abs(now - ts) > MAX_CLOCK_SKEW_SEC) return null;
 
   const bodyHash = await sha256Hex(bodyText || "");
-  const expected = await hmacSha256B64Url(
-    secret,
-    `probe.v1.${probeId}.${tsRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
-  );
-  if (!(await timingSafeEqualStr(sig, expected))) return null;
+  let validSig = false;
+  if (nonceRaw) {
+    const expectedV2 = await hmacSha256B64Url(
+      secret,
+      `probe.v2.${probeId}.${tsRaw}.${nonceRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
+    );
+    validSig = await timingSafeEqualStr(sig, expectedV2);
+  } else {
+    // Legacy v1 compatibility for probes not yet upgraded to v2 nonces
+    const expectedV1 = await hmacSha256B64Url(
+      secret,
+      `probe.v1.${probeId}.${tsRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
+    );
+    validSig = await timingSafeEqualStr(sig, expectedV1);
+  }
+  if (!validSig) return null;
+
+  // Anti-replay enforcement: reject reused nonces (memory + KV backed across isolates)
+  const replayToken = nonceRaw ? `${probeId}:${nonceRaw}` : `${probeId}:v1:${tsRaw}:${sig.slice(0, 24)}`;
+  const nowMs = Date.now();
+  const memSeen = probeNonceCache.get(replayToken);
+  if (memSeen && memSeen > nowMs) return null;
+  if (probeNonceCache.size > 1000) {
+    for (const [k, exp] of probeNonceCache.entries()) {
+      if (exp <= nowMs) probeNonceCache.delete(k);
+    }
+  }
+  if (env?.TI_KV && nonceRaw) {
+    try {
+      const kvKey = `probe:nonce:${replayToken}`;
+      const existing = await env.TI_KV.get(kvKey);
+      if (existing) return null;
+      await env.TI_KV.put(kvKey, "1", { expirationTtl: MAX_CLOCK_SKEW_SEC + 30 });
+    } catch {
+      // keep memory replay guard active
+    }
+  }
+  probeNonceCache.set(replayToken, nowMs + (MAX_CLOCK_SKEW_SEC + 30) * 1000);
 
   return {
     authenticated: true,
@@ -332,6 +372,7 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
     subject_id: probeId,
     role: "red_probe",
     mfa_verified: true,
+    nonce_verified: Boolean(nonceRaw),
   };
 }
 

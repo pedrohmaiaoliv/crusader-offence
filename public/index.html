@@ -202,7 +202,11 @@
               <h2>Pentest Web / API &amp; Superfície JS (DAST)</h2>
               <span class="badge sev-critical">Anti-SSRF · Inspeção JS · RoE</span>
             </div>
-            <input id="dast-url" class="input" type="text" placeholder="https://crusader-soc.crusader-ciber.workers.dev/ (ou qualquer URL pública)" />
+            <div class="btn-row">
+              <input id="dast-url" class="input" type="text" placeholder="https://crusader-soc.crusader-ciber.workers.dev/ (ou qualquer URL pública)" />
+              <button id="btn-verify-ownership" class="ghost" type="button" title="Consultar registro DNS TXT crusader-verify via Cloudflare DoH">🛡️ Verificar Posse DNS TXT</button>
+            </div>
+            <div id="dast-ownership-status" class="muted mono" style="font-size:11.5px;display:none;"></div>
             <textarea id="dast-html" class="code-textarea" placeholder="Opcional: cole HTML bruto para inspeção offline (CSRF, DOM-XSS, SRI, secrets)..."></textarea>
             <div class="btn-row" style="justify-content:space-between;">
               <div class="chip-row">
