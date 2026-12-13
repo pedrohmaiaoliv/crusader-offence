@@ -1,3 +1,4 @@
+import { assertEngagementAllowsTarget, getEngagement } from "./engagements.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 
 export const PORT_SERVICE_NAMES = {
@@ -616,11 +617,25 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
       "Alvo deve ser IP, faixa ou CIDR /24-/32 privado RFC1918 (10.x, 172.16-31.x, 192.168.x; loopback 127.x bloqueado via nuvem)"
     );
   }
+  let engagementContext = null;
+  let effectiveProfile = ["fast", "standard", "deep"].includes(body?.profile) ? body.profile : "standard";
+  const engagementId = body?.engagement_id ? String(body.engagement_id).trim() : null;
+  if (engagementId) {
+    engagementContext = await assertEngagementAllowsTarget(env, engagementId, {
+      kind: "cidr",
+      target,
+    });
+    if (engagementContext.intensity_profile === "safe_passive") {
+      effectiveProfile = "fast";
+    }
+  }
   const job = {
     job_id: randomId("job"),
+    engagement_id: engagementId,
+    engagement_context: engagementContext,
     probe_id: body?.probe_id ? String(body.probe_id).replace(/[^a-zA-Z0-9_-]/g, "") : "any",
     target,
-    profile: ["fast", "standard", "deep"].includes(body?.profile) ? body.profile : "standard",
+    profile: effectiveProfile,
     status: "queued",
     created_by: authCtx.subject_id || "red_team",
     created_at: new Date().toISOString(),
@@ -641,13 +656,43 @@ export async function claimNextProbeJob(env, probeId) {
   if (!env?.TI_KV) return { job: null };
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   const list = Array.isArray(prev) ? prev : [];
-  const idx = list.findIndex((j) => j.status === "queued" && (j.probe_id === "any" || j.probe_id === probeId));
-  if (idx === -1) return { job: null };
-  const job = { ...list[idx], status: "running", probe_id: probeId, started_at: new Date().toISOString() };
-  list[idx] = job;
-  await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(list));
-  await env.TI_KV.put(`offence:job:${job.job_id}`, JSON.stringify(job), { expirationTtl: 86400 });
-  return { job };
+  let listChanged = false;
+  let claimedJob = null;
+
+  for (let i = 0; i < list.length; i += 1) {
+    const candidate = list[i];
+    if (candidate.status !== "queued") continue;
+    if (candidate.probe_id !== "any" && candidate.probe_id !== probeId) continue;
+
+    // Re-check Engagement Kill Switch & window right before dispatching to the Red Probe
+    if (candidate.engagement_id) {
+      const eng = await getEngagement(env, candidate.engagement_id);
+      if (!eng || eng.effective_status !== "active") {
+        const abortStatus = eng?.kill_switch_active ? "aborted_kill_switch" : "expired";
+        const aborted = {
+          ...candidate,
+          status: abortStatus,
+          completed_at: new Date().toISOString(),
+          abort_reason: eng?.kill_switch_reason || `Engagement indisponível (${eng?.effective_status || "not_found"})`,
+        };
+        list[i] = aborted;
+        await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
+        listChanged = true;
+        continue;
+      }
+    }
+
+    claimedJob = { ...candidate, status: "running", probe_id: probeId, started_at: new Date().toISOString() };
+    list[i] = claimedJob;
+    await env.TI_KV.put(`offence:job:${claimedJob.job_id}`, JSON.stringify(claimedJob), { expirationTtl: 86400 });
+    listChanged = true;
+    break;
+  }
+
+  if (listChanged) {
+    await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(list));
+  }
+  return { job: claimedJob };
 }
 
 export async function completeProbeJob(env, jobId, report, expectedProbeId = null) {

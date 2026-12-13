@@ -78,6 +78,10 @@
       <div>
         <div class="nav-group-title">Fases do Pentest</div>
         <div class="nav-stack">
+          <button type="button" class="nav-item" data-pane="engagements" title="0. Engagements &amp; Escopos Autorizados (RoE + Kill Switch)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            <span class="nav-label">0. Escopos (RoE)</span>
+          </button>
           <button type="button" class="nav-item active" data-pane="recon" title="1. Recon Externo (ASM, Subdomínios &amp; DNS)">
             <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             <span class="nav-label">1. Recon Externo &amp; DNS</span>
@@ -103,6 +107,44 @@
     </aside>
 
     <main class="workspace">
+      <!-- ==================== 0. ENGAGEMENTS & ESCOPOS AUTORIZADOS (RoE + KILL SWITCH) ==================== -->
+      <div id="pane-engagements" class="view-pane">
+        <div class="grid-2">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Novo Engagement / Escopo Autorizado (RoE)</h2>
+              <span class="badge sev-critical">Janela · CIDRs · Kill Switch</span>
+            </div>
+            <p class="muted" style="margin:0 0 6px 0;">
+              Cadastre o ambiente autorizado antes de rodar o Red Probe ou DAST. Fora do CIDR/domínio aprovado, fora da janela ou com o Kill Switch ligado, qualquer execução é bloqueada automaticamente.
+            </p>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <input id="eng-name" class="input" type="text" placeholder="Nome do Engagement / Cliente (ex: Lab Interno · Sede)" />
+              <input id="eng-auth-by" class="input" type="text" placeholder="Autorizado por (ex: Diretoria TI / Contrato #2026-01)" />
+              <input id="eng-cidrs" class="input mono" type="text" placeholder="Sub-redes RFC1918 autorizadas (ex: 192.168.15.0/24, 10.0.10.0/24)" />
+              <input id="eng-domains" class="input mono" type="text" placeholder="Domínios autorizados (ex: crusader-soc.crusader-ciber.workers.dev, *.empresa.com.br)" />
+              <div class="btn-row">
+                <input id="eng-hours" class="input" style="max-width:160px;" type="number" min="1" max="720" value="24" placeholder="Janela (horas)" />
+                <select id="eng-profile" aria-label="Perfil de Intensidade">
+                  <option value="safe_passive">Seguro / Leve (safe_passive)</option>
+                  <option value="standard_discovery" selected>Descoberta Padrão (standard_discovery)</option>
+                  <option value="deep_audit">Auditoria Profunda (deep_audit)</option>
+                </select>
+                <button id="btn-eng-create" class="primary" type="button">+ Criar Escopo RoE</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Escopos Cadastrados &amp; Kill Switch de Emergência</h2>
+              <button id="btn-eng-refresh" class="ghost" type="button">↻ Atualizar</button>
+            </div>
+            <div id="engagements-list" class="list" style="max-height:360px;"></div>
+          </section>
+        </div>
+      </div>
+
       <!-- ==================== 1. RECON EXTERNO (ASM, SUBDOMÍNIOS & DNS) ==================== -->
       <div id="pane-recon" class="view-pane active">
         <section class="panel">
@@ -138,6 +180,9 @@
               <option value="deep">Profundo (34 portas)</option>
             </select>
             <input id="local-scan-ports" class="input" style="max-width:190px;" type="text" placeholder="Portas extras (opcional)" />
+            <select id="internal-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+              <option value="">Sem Engagement vinculado</option>
+            </select>
             <label class="field-inline"><input id="local-scan-roe" type="checkbox" checked /> Rede Autorizada</label>
             <button id="btn-local-live-scan" class="primary" type="button">🔍 Escanear Rede Agora</button>
           </div>
@@ -210,6 +255,9 @@
             <textarea id="dast-html" class="code-textarea" placeholder="Opcional: cole HTML bruto para inspeção offline (CSRF, DOM-XSS, SRI, secrets)..."></textarea>
             <div class="btn-row" style="justify-content:space-between;">
               <div class="chip-row">
+                <select id="dast-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+                  <option value="">Sem Engagement vinculado</option>
+                </select>
                 <label class="field-inline"><input id="dast-roe" type="checkbox" checked /> Escopo (RoE)</label>
                 <label class="field-inline"><input id="dast-probes" type="checkbox" /> Probes (.env/.git/swagger)</label>
                 <label class="field-inline"><input id="dast-review" type="checkbox" /> Revisor Anti-FP (DeepSeek)</label>

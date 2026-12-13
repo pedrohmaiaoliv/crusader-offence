@@ -53,6 +53,7 @@
         document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.getAttribute("data-pane") === paneId));
         document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + paneId));
         if (paneId === "history") loadHistory();
+        if (paneId === "engagements") loadEngagements();
       }
       for (const btn of document.querySelectorAll(".nav-item")) {
         btn.addEventListener("click", () => openPane(btn.getAttribute("data-pane")));
@@ -543,6 +544,7 @@
               body: JSON.stringify({
                 target,
                 profile,
+                engagement_id: el("internal-engagement-select")?.value || undefined,
                 authorized_scope: el("local-scan-roe").checked,
               }),
             });
@@ -677,6 +679,7 @@
             body: JSON.stringify({
               url: el("dast-url").value.trim() || undefined,
               html: el("dast-html").value.trim() || undefined,
+              engagement_id: el("dast-engagement-select")?.value || undefined,
               authorized_scope: el("dast-roe").checked,
               active_probes: el("dast-probes").checked,
               independent_review: el("dast-review").checked,
@@ -749,6 +752,147 @@
       });
       el("btn-refresh-history").addEventListener("click", loadHistory);
 
+      // 0. Engagements & Escopos Autorizados (RoE + Kill Switch)
+      function populateEngagementSelects(list) {
+        for (const selId of ["internal-engagement-select", "dast-engagement-select"]) {
+          const sel = el(selId);
+          if (!sel) continue;
+          const prev = sel.value;
+          clearNode(sel);
+          const defOpt = document.createElement("option");
+          defOpt.value = "";
+          defOpt.textContent = "Sem Engagement vinculado";
+          sel.appendChild(defOpt);
+          for (const e of list) {
+            const opt = document.createElement("option");
+            opt.value = e.engagement_id;
+            const st = e.effective_status === "killed" ? "[KILL SWITCH] " : e.effective_status === "expired" ? "[EXPIRADO] " : "";
+            opt.textContent = st + e.name;
+            sel.appendChild(opt);
+          }
+          if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+        }
+      }
+
+      async function loadEngagements() {
+        const listEl = el("engagements-list");
+        try {
+          const data = await api("/api/v1/engagements");
+          const items = data.engagements || [];
+          populateEngagementSelects(items);
+          if (!listEl) return;
+          clearNode(listEl);
+          if (!items.length) {
+            listEl.appendChild(span("Nenhum Engagement/RoE cadastrado ainda. Crie um ao lado para travar CIDRs, domínios e janela de validade.", "muted"));
+            return;
+          }
+          for (const eng of items) {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            const top = document.createElement("div");
+            top.className = "btn-row";
+            top.style.justifyContent = "space-between";
+            const left = document.createElement("div");
+            left.className = "chip-row";
+            const stCls = eng.effective_status === "active" ? "sev-low" : eng.effective_status === "killed" ? "sev-critical" : "sev-medium";
+            const stLbl = eng.effective_status === "active" ? "ATIVO" : eng.effective_status === "killed" ? "KILL SWITCH ATIVO" : eng.effective_status.toUpperCase();
+            left.appendChild(span(stLbl, "badge " + stCls));
+            const titleEl = document.createElement("strong");
+            titleEl.textContent = eng.name;
+            left.appendChild(titleEl);
+            top.appendChild(left);
+
+            const actions = document.createElement("div");
+            actions.className = "btn-row";
+            const ksBtn = document.createElement("button");
+            ksBtn.type = "button";
+            ksBtn.className = eng.kill_switch_active ? "ghost" : "primary";
+            ksBtn.textContent = eng.kill_switch_active ? "▶ Reativar" : "⛔ Kill Switch";
+            ksBtn.addEventListener("click", async () => {
+              try {
+                const res = await api("/api/v1/engagements/" + encodeURIComponent(eng.engagement_id) + "/kill-switch", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    active: !eng.kill_switch_active,
+                    reason: !eng.kill_switch_active ? "Parada de emergência acionada via console" : "Reativado pelo operador",
+                  }),
+                });
+                showToast(
+                  !eng.kill_switch_active
+                    ? "⛔ Kill Switch ATIVADO (" + (res.aborted_probe_jobs || 0) + " job(s) abortado(s))!"
+                    : "✓ Engagement reativado.",
+                  !eng.kill_switch_active ? "err" : "ok"
+                );
+                loadEngagements();
+              } catch (err) {
+                showToast("Kill Switch: " + err.message, "err");
+              }
+            });
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "ghost";
+            delBtn.textContent = "Excluir";
+            delBtn.addEventListener("click", async () => {
+              try {
+                await api("/api/v1/engagements/" + encodeURIComponent(eng.engagement_id), { method: "DELETE" });
+                showToast("Engagement removido.", "info");
+                loadEngagements();
+              } catch (err) {
+                showToast("Erro: " + err.message, "err");
+              }
+            });
+            actions.appendChild(ksBtn);
+            actions.appendChild(delBtn);
+            top.appendChild(actions);
+            row.appendChild(top);
+
+            const meta = document.createElement("div");
+            meta.className = "muted mono";
+            meta.style.marginTop = "4px";
+            meta.textContent =
+              "Autorizado por: " + eng.authorized_by +
+              " · Perfil: " + eng.intensity_profile +
+              " · Expira: " + String(eng.expires_at || "").replace("T", " ").slice(0, 16) + "Z";
+            row.appendChild(meta);
+
+            const scope = document.createElement("div");
+            scope.className = "muted mono";
+            scope.style.marginTop = "2px";
+            scope.textContent =
+              "CIDRs: " + (eng.allowed_cidrs?.length ? eng.allowed_cidrs.join(", ") : "—") +
+              " | Domínios: " + (eng.allowed_domains?.length ? eng.allowed_domains.join(", ") : "—");
+            row.appendChild(scope);
+
+            listEl.appendChild(row);
+          }
+        } catch {}
+      }
+
+      if (el("btn-eng-create")) {
+        el("btn-eng-create").addEventListener("click", async () => {
+          try {
+            const res = await api("/api/v1/engagements", {
+              method: "POST",
+              body: JSON.stringify({
+                name: el("eng-name").value.trim(),
+                authorized_by: el("eng-auth-by").value.trim(),
+                allowed_cidrs: el("eng-cidrs").value.trim(),
+                allowed_domains: el("eng-domains").value.trim(),
+                duration_hours: Number(el("eng-hours").value || 24),
+                intensity_profile: el("eng-profile").value,
+              }),
+            });
+            el("eng-name").value = "";
+            showToast("✓ Escopo RoE '" + res.engagement.name + "' criado!", "ok");
+            loadEngagements();
+          } catch (err) {
+            showToast("Escopo RoE: " + err.message, "err");
+          }
+        });
+      }
+      if (el("btn-eng-refresh")) el("btn-eng-refresh").addEventListener("click", loadEngagements);
+
       loadIdentity();
       loadHistory();
+      loadEngagements();
     })();

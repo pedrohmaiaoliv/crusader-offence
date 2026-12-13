@@ -10,6 +10,13 @@ import {
   verifyProbeRequest,
 } from "./auth.mjs";
 import {
+  assertEngagementAllowsTarget,
+  createEngagement,
+  deleteEngagement,
+  listEngagements,
+  toggleEngagementKillSwitch,
+} from "./engagements.mjs";
+import {
   buildInternalAgentScript,
   claimNextProbeJob,
   completeProbeJob,
@@ -194,6 +201,28 @@ export default {
         return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de requisições por minuto excedido" } }, 429);
       }
 
+      if (url.pathname === "/api/v1/engagements" && request.method === "GET") {
+        return jsonRes(await listEngagements(env));
+      }
+
+      if (url.pathname === "/api/v1/engagements" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const created = await createEngagement(env, body, actor);
+        return jsonRes({ ok: true, engagement: created }, 201);
+      }
+
+      const engKillM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)\/kill-switch$/.exec(url.pathname);
+      if (engKillM && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const res = await toggleEngagementKillSwitch(env, engKillM[1], body, actor);
+        return jsonRes({ ok: true, ...res });
+      }
+
+      const engDelM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
+      if (engDelM && request.method === "DELETE") {
+        return jsonRes(await deleteEngagement(env, engDelM[1]));
+      }
+
       if (url.pathname === "/api/v1/targets/ownership-challenge" && request.method === "GET") {
         const targetParam = url.searchParams.get("url") || url.searchParams.get("domain") || "";
         return jsonRes(await getDomainOwnershipStatus(env, targetParam));
@@ -220,7 +249,15 @@ export default {
 
       if (url.pathname === "/api/v1/recon" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
+        let engagementContext = null;
+        if (body?.engagement_id && body?.domain) {
+          engagementContext = await assertEngagementAllowsTarget(env, String(body.engagement_id).trim(), {
+            kind: "domain",
+            target: body.domain,
+          });
+        }
         const report = await runExternalRecon(env, body, { authCtx: actor });
+        if (engagementContext) report.engagement_context = engagementContext;
         await saveScanHistory(env, report);
         return jsonRes(report);
       }
