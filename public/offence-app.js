@@ -68,17 +68,32 @@
 
       let isLocalTcpMode = false;
       let onlineProbes = [];
+      let probeControlEnabled = true;
 
       async function refreshProbes() {
         try {
           const data = await api("/api/v1/probes");
           const all = data.probes || [];
           onlineProbes = all.filter((p) => p.online);
+          probeControlEnabled = data.control?.enabled !== false;
+          const pwrBtn = el("btn-toggle-probe-power");
+          if (pwrBtn) {
+            pwrBtn.textContent = probeControlEnabled ? "⏸ Pausar Probe" : "▶ Ativar Probe";
+            pwrBtn.className = probeControlEnabled ? "ghost" : "primary";
+          }
           const bar = el("probes-status-bar");
           const txt = el("probes-list-text");
           if (!isLocalTcpMode) {
             bar.style.display = "block";
-            if (onlineProbes.length) {
+            if (!probeControlEnabled) {
+              txt.textContent = onlineProbes.length
+                ? "Red Probe em STANDBY (pausado pelo operador): " + onlineProbes.map((p) => p.hostname).join(", ")
+                : "Red Probe PAUSADO — clique em '▶ Ativar Probe' quando quiser liberar scans na LAN.";
+              el("local-scanner-badge").textContent = "⏸ RED PROBE PAUSADO";
+              el("local-scanner-badge").className = "badge sev-high";
+              el("btn-local-live-scan").disabled = true;
+              el("btn-local-live-scan").textContent = "⏸ Probe Pausado";
+            } else if (onlineProbes.length) {
               txt.textContent = onlineProbes.map((p) => `● ${p.hostname} (${(p.local_ips || []).join(", ") || "LAN"})`).join("  |  ");
               el("local-scanner-badge").textContent = "✓ RED PROBE ONLINE (" + onlineProbes.length + ")";
               el("local-scanner-badge").className = "badge sev-low";
@@ -577,6 +592,24 @@
       });
 
       el("btn-refresh-probes").addEventListener("click", refreshProbes);
+      if (el("btn-toggle-probe-power")) {
+        el("btn-toggle-probe-power").addEventListener("click", async () => {
+          try {
+            const nextEnabled = !probeControlEnabled;
+            await api("/api/v1/probes/control", {
+              method: "POST",
+              body: JSON.stringify({ enabled: nextEnabled }),
+            });
+            showToast(
+              nextEnabled ? "▶ Red Probe ATIVADO para receber scans!" : "⏸ Red Probe colocado em STANDBY (pausado).",
+              nextEnabled ? "ok" : "info"
+            );
+            await refreshProbes();
+          } catch (err) {
+            showToast("Erro ao alternar Probe: " + err.message, "err");
+          }
+        });
+      }
 
       const fetchAgent = async (os) => {
         try {

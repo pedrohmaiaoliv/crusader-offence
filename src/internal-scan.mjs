@@ -586,7 +586,31 @@ export function runInternalImport(body, opts = {}) {
 
 const PROBES_INDEX_KEY = "offence:probes:v1";
 const PROBE_JOBS_KEY = "offence:probe_jobs:v1";
+const PROBE_CONTROL_KEY = "offence:probe_control:v1";
 const memoryProbes = new Map();
+
+export async function getProbeControlState(env) {
+  if (!env?.TI_KV) return { enabled: true, updated_by: null, updated_at: null };
+  try {
+    const raw = await env.TI_KV.get(PROBE_CONTROL_KEY, "json");
+    if (raw && typeof raw.enabled === "boolean") return raw;
+  } catch {
+    // default enabled
+  }
+  return { enabled: true, updated_by: null, updated_at: null };
+}
+
+export async function setProbeControlState(env, enabled, authCtx = {}) {
+  const state = {
+    enabled: Boolean(enabled),
+    updated_by: authCtx.email || authCtx.subject_id || "operator",
+    updated_at: new Date().toISOString(),
+  };
+  if (env?.TI_KV) {
+    await env.TI_KV.put(PROBE_CONTROL_KEY, JSON.stringify(state));
+  }
+  return state;
+}
 
 export async function registerProbeHeartbeat(env, body) {
   if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
@@ -615,7 +639,8 @@ export async function registerProbeHeartbeat(env, body) {
 }
 
 export async function listProbes(env) {
-  if (!env?.TI_KV) return { probes: [] };
+  const control = await getProbeControlState(env);
+  if (!env?.TI_KV) return { probes: [], control };
   const raw = (await env.TI_KV.get(PROBES_INDEX_KEY, "json").catch(() => [])) || [];
   const merged = new Map();
   for (const p of Array.isArray(raw) ? raw : []) merged.set(p.probe_id, p);
@@ -625,7 +650,7 @@ export async function listProbes(env) {
     const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));
     return { ...p, age_seconds: ageSec, online: ageSec <= 180 };
   });
-  return { probes };
+  return { probes, control };
 }
 
 function isValidPrivateRfc1918Target(target) {
@@ -660,6 +685,13 @@ function isValidPrivateRfc1918Target(target) {
 
 export async function enqueueProbeJob(env, body, authCtx = {}) {
   if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
+  const control = await getProbeControlState(env);
+  if (!control.enabled) {
+    throw new AppError(
+      ERROR_CODES.FORBIDDEN,
+      "PROBE_PAUSED: O Red Probe está pausado no painel. Clique em '▶ Ativar Probe' antes de iniciar um scan."
+    );
+  }
   if (body?.authorized_scope !== true) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, "RoE: marque 'Rede Interna Autorizada' antes de enfileirar scan");
   }
@@ -706,7 +738,11 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
 }
 
 export async function claimNextProbeJob(env, probeId) {
-  if (!env?.TI_KV) return { job: null };
+  if (!env?.TI_KV) return { job: null, probe_enabled: true };
+  const control = await getProbeControlState(env);
+  if (!control.enabled) {
+    return { job: null, probe_enabled: false };
+  }
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   const list = Array.isArray(prev) ? prev : [];
   let listChanged = false;

@@ -26,6 +26,7 @@ import {
   listProbes,
   registerProbeHeartbeat,
   runInternalImport,
+  setProbeControlState,
 } from "./internal-scan.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 import { getDomainOwnershipStatus, verifyDomainOwnershipDnsTxt } from "./ownership.mjs";
@@ -293,6 +294,12 @@ export default {
 
       if (url.pathname === "/api/v1/probes" && request.method === "GET") {
         return jsonRes(await listProbes(env));
+      }
+
+      if (url.pathname === "/api/v1/probes/control" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const control = await setProbeControlState(env, body?.enabled !== false, actor);
+        return jsonRes({ ok: true, control });
       }
 
       if (url.pathname === "/api/v1/probes/jobs" && request.method === "POST") {
