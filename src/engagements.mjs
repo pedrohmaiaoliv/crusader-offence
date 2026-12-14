@@ -23,12 +23,57 @@ function isPrivateRfc1918Ip(ipNum) {
   return false;
 }
 
+function ipv6ToBigInt(rawIp) {
+  const s = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!s.includes(":")) return null;
+  const parts = s.split("::");
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(":") : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+  const missing = parts.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (parts.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array(missing).fill("0"), ...right];
+  if (full.length !== 8) return null;
+  let val = 0n;
+  for (const h of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(h)) return null;
+    val = (val << 16n) | BigInt(parseInt(h, 16));
+  }
+  return val;
+}
+
+function isPrivateUlaIpv6(val) {
+  // RFC 4193 Unique Local Address fc00::/7 (top 7 bits == 0b1111110 -> 0xfc or 0xfd in first byte)
+  const topByte = Number((val >> 120n) & 0xffn);
+  return topByte === 0xfc || topByte === 0xfd;
+}
+
 /**
- * Parses an IPv4 single IP, range (a.b.c.1-50), or CIDR (a.b.c.0/24) into [startUint32, endUint32].
- * Enforces strictly RFC1918 private space and prefix /16../32 for allowed_cidrs or /24../32 for scan targets.
+ * Dual-Stack IPv4 (RFC1918) + IPv6 (ULA fc00::/7) target bounds parser.
+ * Supports single IPv4, IPv4 range (a.b.c.1-50), IPv4 CIDR (/16-/32), and IPv6 ULA host/CIDR (/48-/128).
  */
-export function parseIpv4TargetBounds(raw, { minPrefix = 16 } = {}) {
-  const s = String(raw || "").trim();
+export function parseIpv4TargetBounds(raw, { minPrefix = 16, minIpv6Prefix = 48 } = {}) {
+  const s = String(raw || "").trim().replace(/^\[|\]$/g, "");
+
+  // IPv6 ULA (fc00::/7) dual-stack support
+  if (s.includes(":")) {
+    const [addrPart, prefixPart] = s.split("/");
+    const baseVal = ipv6ToBigInt(addrPart);
+    if (baseVal === null) return null;
+    let start = baseVal;
+    let end = baseVal;
+    if (prefixPart !== undefined) {
+      const prefix = Number(prefixPart);
+      if (!Number.isInteger(prefix) || prefix < minIpv6Prefix || prefix > 128) return null;
+      const hostBits = BigInt(128 - prefix);
+      const mask = hostBits === 128n ? 0n : (((1n << 128n) - 1n) >> hostBits) << hostBits;
+      start = baseVal & mask;
+      end = start | ((1n << hostBits) - 1n);
+    }
+    if (!isPrivateUlaIpv6(start) || !isPrivateUlaIpv6(end)) return null;
+    return { family: "ipv6", start, end, raw: s };
+  }
+
   const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/(\d{1,2})|-(\d{1,3}))?$/.exec(s);
   if (!m) return null;
   const baseNum = ipToUint32(m[1]);
@@ -52,7 +97,7 @@ export function parseIpv4TargetBounds(raw, { minPrefix = 16 } = {}) {
   }
 
   if (!isPrivateRfc1918Ip(start) || !isPrivateRfc1918Ip(end)) return null;
-  return { start, end, raw: s };
+  return { family: "ipv4", start: BigInt(start), end: BigInt(end), raw: s };
 }
 
 function normalizeList(input) {
@@ -163,11 +208,11 @@ export async function createEngagement(env, body, authCtx = {}) {
   const rawCidrs = normalizeList(body?.allowed_cidrs);
   const validCidrs = [];
   for (const c of rawCidrs) {
-    const parsed = parseIpv4TargetBounds(c, { minPrefix: 16 });
+    const parsed = parseIpv4TargetBounds(c, { minPrefix: 16, minIpv6Prefix: 48 });
     if (!parsed) {
       throw new AppError(
         ERROR_CODES.VALIDATION_ERROR,
-        `CIDR/IP privado RFC1918 inválido em allowed_cidrs: '${c}' (permitido 10.x, 172.16-31.x, 192.168.x com máscara /16-/32)`
+        `CIDR/IP privado inválido em allowed_cidrs: '${c}' (permitido IPv4 RFC1918 /16-/32 ou IPv6 ULA fc00::/7 /48-/128)`
       );
     }
     validCidrs.push(parsed.raw);
@@ -341,13 +386,13 @@ export async function assertEngagementAllowsTarget(env, engagementId, { kind, ta
   }
 
   if (kind === "cidr") {
-    const reqBounds = parseIpv4TargetBounds(target, { minPrefix: 24 });
+    const reqBounds = parseIpv4TargetBounds(target, { minPrefix: 24, minIpv6Prefix: 128 });
     if (!reqBounds) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, `Alvo de rede inválido: '${target}'`);
     }
     const allowed = eng.allowed_cidrs.some((c) => {
-      const b = parseIpv4TargetBounds(c, { minPrefix: 16 });
-      return Boolean(b && reqBounds.start >= b.start && reqBounds.end <= b.end);
+      const b = parseIpv4TargetBounds(c, { minPrefix: 16, minIpv6Prefix: 48 });
+      return Boolean(b && b.family === reqBounds.family && reqBounds.start >= b.start && reqBounds.end <= b.end);
     });
     if (!allowed) {
       throw new AppError(

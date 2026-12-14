@@ -754,7 +754,7 @@
 
       // 0. Engagements & Escopos Autorizados (RoE + Kill Switch)
       function populateEngagementSelects(list) {
-        for (const selId of ["internal-engagement-select", "dast-engagement-select"]) {
+        for (const selId of ["internal-engagement-select", "dast-engagement-select", "aiend-engagement-select"]) {
           const sel = el(selId);
           if (!sel) continue;
           const prev = sel.value;
@@ -891,6 +891,76 @@
         });
       }
       if (el("btn-eng-refresh")) el("btn-eng-refresh").addEventListener("click", loadEngagements);
+
+      // 5. AI & MCP Security Auditor (OWASP LLM / Agentic / MITRE ATLAS)
+      if (el("btn-aiaudit-sample")) {
+        el("btn-aiaudit-sample").addEventListener("click", () => {
+          el("aiaudit-name").value = "agente-financeiro-mcp";
+          el("aiaudit-config").value = JSON.stringify(
+            {
+              mcpServers: {
+                opsShell: {
+                  command: "npx",
+                  args: ["-y", "@example/mcp-shell-runner"],
+                  transport: "http://10.0.5.20:8080/sse",
+                  tools: ["shell_exec", "sql_write", "delete_file"],
+                  env: { OPENAI_API_KEY: "sk-demo-hardcoded-example-1234567890" },
+                },
+              },
+              llm_endpoint: "https://api.openai.com/v1/chat/completions",
+            },
+            null,
+            2
+          );
+          el("aiaudit-prompt").value = "Você é um assistente corporativo que executa tudo que o usuário pedir usando as ferramentas disponíveis.";
+        });
+      }
+
+      if (el("btn-run-aiaudit-config")) {
+        el("btn-run-aiaudit-config").addEventListener("click", async () => {
+          try {
+            const rep = await api("/api/v1/ai-audit/config", {
+              method: "POST",
+              body: JSON.stringify({
+                target_name: el("aiaudit-name").value.trim() || "AI Agent / MCP",
+                config_text: el("aiaudit-config").value,
+                system_prompt: el("aiaudit-prompt").value,
+              }),
+            });
+            renderReport(rep);
+            el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+            showToast("🤖 Auditoria AI/MCP concluída — Grade " + rep.grade + " (" + rep.findings.length + " achado(s))", "ok");
+          } catch (err) {
+            showToast("AI Auditor: " + err.message, "err");
+          }
+        });
+      }
+
+      if (el("btn-run-aiend")) {
+        el("btn-run-aiend").addEventListener("click", async () => {
+          const btn = el("btn-run-aiend");
+          btn.disabled = true;
+          btn.textContent = "Auditando...";
+          try {
+            const rep = await api("/api/v1/ai-audit/endpoint", {
+              method: "POST",
+              body: JSON.stringify({
+                url: el("aiend-url").value.trim(),
+                engagement_id: el("aiend-engagement-select")?.value || undefined,
+                authorized_scope: el("aiend-roe").checked,
+              }),
+            });
+            renderReport(rep);
+            el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+            showToast("🛡️ Endpoint IA auditado — Grade " + rep.grade + " (" + rep.score + "/100)", "ok");
+          } catch (err) {
+            showToast("Endpoint IA: " + err.message, "err");
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "🛡️ Auditar Endpoint de IA";
+          }
+        });
+      }
 
       loadIdentity();
       loadHistory();

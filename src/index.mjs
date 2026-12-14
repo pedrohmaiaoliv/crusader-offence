@@ -9,6 +9,7 @@ import {
   verifyAgentImportToken,
   verifyProbeRequest,
 } from "./auth.mjs";
+import { runAiConfigAudit, runAiEndpointAudit } from "./ai-audit.mjs";
 import {
   assertEngagementAllowsTarget,
   createEngagement,
@@ -265,6 +266,20 @@ export default {
       if (url.pathname === "/api/v1/jwt-audit" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = runJwtAudit(body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/ai-audit/config" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = runAiConfigAudit(body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        return jsonRes(report);
+      }
+
+      if (url.pathname === "/api/v1/ai-audit/endpoint" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const report = await runAiEndpointAudit(env, body, { authCtx: actor });
         await saveScanHistory(env, report);
         return jsonRes(report);
       }

@@ -98,9 +98,13 @@
             <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             <span class="nav-label">4. Código SAST &amp; SCA</span>
           </button>
-          <button type="button" class="nav-item" data-pane="history" title="5. Histórico &amp; Purple Team">
+          <button type="button" class="nav-item" data-pane="aiaudit" title="5. Auditoria de Agentes IA, MCP &amp; Endpoints LLM (OWASP LLM / ATLAS)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <span class="nav-label">5. AI &amp; MCP Auditor</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="history" title="6. Histórico &amp; Purple Team">
             <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            <span class="nav-label">5. Histórico &amp; Laudos</span>
+            <span class="nav-label">6. Histórico &amp; Laudos</span>
           </button>
         </div>
       </div>
@@ -298,7 +302,50 @@
         </section>
       </div>
 
-      <!-- ==================== 5. HISTÓRICO ==================== -->
+      <!-- ==================== 5. AI & MCP SECURITY AUDITOR (OWASP LLM / AGENTIC / ATLAS) ==================== -->
+      <div id="pane-aiaudit" class="view-pane">
+        <div class="grid-2">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Auditor de Agentes IA, MCP &amp; System Prompts</h2>
+              <button id="btn-aiaudit-sample" class="ghost" type="button">Carregar Exemplo MCP Vulnerável</button>
+            </div>
+            <p class="muted" style="margin:0 0 6px 0;">
+              Detecta <strong>Excessive Agency</strong> (tools sem HITL), credenciais hardcoded em <code>mcp.json</code>, transporte sem TLS, pacotes <code>npx</code> sem versão pinada, falta de fronteira anti-Prompt Injection e risco de <em>Denial of Wallet</em> (OWASP LLM/Agentic · MITRE ATLAS · ISO 42001).
+            </p>
+            <input id="aiaudit-name" class="input" type="text" value="mcp-agent-prod" placeholder="Nome do Agente ou Servidor MCP" />
+            <textarea id="aiaudit-config" class="code-textarea" placeholder='Cole aqui seu mcp.json, manifest de tools do agente ou config de AI Gateway...'></textarea>
+            <textarea id="aiaudit-prompt" class="code-textarea" style="min-height:90px;" placeholder="Opcional: cole o System Prompt do agente para verificar fronteiras anti-Prompt Injection / System Prompt Leak..."></textarea>
+            <div class="btn-row" style="justify-content:flex-end;">
+              <button id="btn-run-aiaudit-config" class="ai-btn" type="button">🤖 Auditar Agente / MCP</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Auditoria de Endpoint LLM / MCP / Vector DB</h2>
+              <span class="badge sev-critical">Read-Only · Anti-SSRF · RoE</span>
+            </div>
+            <p class="muted" style="margin:0 0 6px 0;">
+              Verifica exposição não autenticada de catálogos de modelos (<code>/api/tags</code> Ollama, <code>/v1/models</code> OpenAI-compat, <code>/collections</code> Qdrant), TLS e proteção contra <em>Denial of Wallet</em> (Rate Limit) em endpoints públicos autorizados.
+            </p>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <input id="aiend-url" class="input" type="text" placeholder="https://ai-gateway.suaempresa.com.br/" />
+              <div class="chip-row">
+                <select id="aiend-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+                  <option value="">Sem Engagement vinculado</option>
+                </select>
+                <label class="field-inline"><input id="aiend-roe" type="checkbox" checked /> Escopo Autorizado (RoE)</label>
+              </div>
+              <div class="btn-row" style="justify-content:flex-end;">
+                <button id="btn-run-aiend" class="primary" type="button">🛡️ Auditar Endpoint de IA</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== 6. HISTÓRICO ==================== -->
       <div id="pane-history" class="view-pane">
         <section class="panel">
           <div class="panel-head">

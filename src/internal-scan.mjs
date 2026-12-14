@@ -20,21 +20,27 @@ export const PORT_SERVICE_NAMES = {
   1521: "Oracle DB",
   2375: "Docker API (No TLS)",
   2376: "Docker API (TLS)",
-  3000: "Node/App HTTP",
+  3000: "Node/App/Open WebUI",
   3306: "MySQL/MariaDB",
   3389: "RDP",
+  4000: "LiteLLM / AI Proxy",
   5000: "HTTP/Registry",
   5432: "PostgreSQL",
+  5678: "n8n / AI Agent Orchestrator",
   5900: "VNC",
+  6333: "Qdrant Vector DB (RAG)",
   6379: "Redis",
-  8000: "HTTP Alt",
+  7860: "LangFlow / Gradio AI Studio",
+  8000: "HTTP Alt / ChromaDB / vLLM",
   8080: "HTTP Proxy/App",
+  8188: "ComfyUI / GenAI API",
   8443: "HTTPS Alt",
   8788: "Crusader SOC Local",
   8789: "Crusader Offence Local",
   9000: "Portainer/App",
   9090: "Prometheus/Web",
   9200: "Elasticsearch",
+  11434: "Ollama LLM Server",
   27017: "MongoDB",
 };
 
@@ -49,10 +55,16 @@ const PORT_RISK_DB = {
   2375: { sev: "critical", name: "Docker API", owasp: "MITRE T1610 · Container Escape", title: "Docker Daemon API (2375) exposto SEM TLS — RCE imediato como root", rem: "Feche a porta 2375 imediatamente; use apenas socket Unix local ou porta 2376 com mTLS." },
   3306: { sev: "high", name: "MySQL/MariaDB", owasp: "A01:2021 Exposed Database", title: "MySQL/MariaDB (3306) exposto na rede", rem: "Restrinja bind-address a 127.0.0.1 ou VLAN privada da aplicação + TLS obrigatório." },
   3389: { sev: "high", name: "RDP", owasp: "MITRE T1021.001 · Remote Services", title: "RDP (3389) aberto — alvo prioritário de brute-force e movimento lateral", rem: "Exija NLA + MFA, remova exposição direta e force acesso via Bastion/Zero Trust." },
+  4000: { sev: "high", name: "LiteLLM Proxy", owasp: "OWASP LLM10 · MITRE ATLAS AML.T0040", title: "AI Gateway / LiteLLM (4000) exposto na LAN — risco de abuso de chaves LLM e Denial of Wallet", rem: "Exija autenticação Bearer por equipe, rate limit de tokens e restrinja o bind à VLAN interna de aplicações." },
   5432: { sev: "high", name: "PostgreSQL", owasp: "A01:2021 Exposed Database", title: "PostgreSQL (5432) exposto na rede", rem: "Configure pg_hba.conf restrito aos IPs das aplicações com scram-sha-256 e SSL." },
+  5678: { sev: "high", name: "n8n Agent Orchestrator", owasp: "OWASP ASI02 · MITRE ATLAS AML.T0048", title: "Orquestrador de Agentes/Workflows n8n (5678) acessível na rede — risco de execução de credenciais e webhooks", rem: "Proteja o n8n atrás de Zero Trust / SSO + MFA, desative webhooks sem assinatura e isole credenciais." },
   5900: { sev: "high", name: "VNC", owasp: "A07:2021 Weak Remote Access", title: "VNC (5900) exposto na rede interna", rem: "Desative VNC direto ou encapsule exclusivamente sobre túnel SSH/VPN autenticada." },
+  6333: { sev: "high", name: "Qdrant Vector DB", owasp: "OWASP LLM02 · MITRE ATLAS AML.T0024", title: "Banco Vetorial RAG Qdrant (6333) exposto — risco de extração de embeddings/base de conhecimento corporativa e RAG poisoning", rem: "Configure API Key obrigatória + TLS no Qdrant e isole a porta 6333 na rede privada do serviço de IA." },
   6379: { sev: "critical", name: "Redis", owasp: "A01:2021 Unauthenticated Service", title: "Redis (6379) exposto — risco de leitura de cache/sessões e RCE", rem: "Habilite ACL/requirepass, protected-mode yes e remova exposição fora do host/VPC." },
+  7860: { sev: "medium", name: "LangFlow / Gradio AI", owasp: "OWASP LLM06 · Shadow AI", title: "Interface de IA LangFlow / Gradio (7860) exposta na LAN — possível Shadow AI sem governança ISO 42001", rem: "Exija autenticação forte, inventarie no registro ISO 42001 e restrinja acesso à VLAN autorizada." },
+  8188: { sev: "medium", name: "ComfyUI GenAI", owasp: "OWASP LLM10 · Shadow AI", title: "API Generativa ComfyUI (8188) exposta na LAN — risco de abuso de GPU e execução de custom nodes", rem: "Faça bind em 127.0.0.1 ou exija proxy reverso autenticado com revisão de custom nodes." },
   9200: { sev: "high", name: "Elasticsearch", owasp: "A01:2021 Data Exposure", title: "Elasticsearch HTTP (9200) acessível na rede", rem: "Ative X-Pack Security + TLS e restrinja acesso por firewall interno." },
+  11434: { sev: "high", name: "Ollama LLM", owasp: "OWASP LLM10 · MITRE ATLAS AML.T0040", title: "Servidor LLM Ollama (11434) exposto na rede — inferência não autenticada, exfiltração/pull de modelos e abuso de GPU", rem: "Configure OLLAMA_HOST=127.0.0.1:11434 ou proteja atrás de API Gateway autenticado com rate limit." },
   27017: { sev: "critical", name: "MongoDB", owasp: "A01:2021 Exposed Database", title: "MongoDB (27017) exposto — risco crítico de dump completo de dados", rem: "Ative authorization: enabled, TLS e isole na rede privada de dados." },
 };
 
@@ -306,6 +318,28 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
           verification_status: "CONFIRMED",
           evidence_score: 100,
         });
+      } else if (p.verified_vuln === "OLLAMA_UNAUTH_API") {
+        findings.push({
+          id: `NET-VERIFIED-OLLAMA-UNAUTH`,
+          severity: "critical",
+          owasp: "OWASP LLM10 · MITRE ATLAS AML.T0040 (Confirmed)",
+          title: `${h.ip}:${portNum} — Ollama LLM API SEM AUTENTICAÇÃO CONFIRMADO (/api/tags)`,
+          evidence: `GET /api/tags retornou catálogo de modelos LLM sem credenciais em ${h.ip}:${portNum} (${p.banner})`,
+          remediation: "Restrinja OLLAMA_HOST=127.0.0.1:11434 ou proteja atrás de AI Gateway com autenticação e rate limit.",
+          verification_status: "CONFIRMED",
+          evidence_score: 100,
+        });
+      } else if (p.verified_vuln === "QDRANT_UNAUTH_VECTORDB") {
+        findings.push({
+          id: `NET-VERIFIED-QDRANT-UNAUTH`,
+          severity: "critical",
+          owasp: "OWASP LLM02 · MITRE ATLAS AML.T0024 (Confirmed)",
+          title: `${h.ip}:${portNum} — Qdrant Vector DB (RAG) SEM AUTENTICAÇÃO CONFIRMADO (/collections)`,
+          evidence: `GET /collections expôs coleções de embeddings RAG sem API key em ${h.ip}:${portNum} (${p.banner})`,
+          remediation: "Ative QDRANT__SERVICE__API_KEY + TLS imediatamente e isole o banco vetorial na VLAN privada.",
+          verification_status: "CONFIRMED",
+          evidence_score: 100,
+        });
       } else if (risk) {
         findings.push({
           id: `NET-PORT-${portNum}`,
@@ -404,6 +438,19 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
         "1. Descoberta de portas de banco/cache abertas na LAN (SQL/Postgres/Redis/Mongo/Elastic)",
         "2. Acesso direto a partir de estação comprometida sem segmentação de VLAN",
         "3. Extração em massa de dados pessoais/corporativos",
+      ],
+    });
+  }
+  if ([4000, 5678, 6333, 7860, 8188, 11434].some((p) => openPortSet.has(p))) {
+    chains.push({
+      chain_id: "CHAIN-INTERNAL-SHADOW-AI-EXPOSED",
+      severity: "critical",
+      mitre: "AML.T0040 → AML.T0024 → AML.T0048",
+      title: "Infraestrutura de IA / Agentes / RAG Exposta na Rede Interna (Shadow AI · ISO 42001)",
+      steps: [
+        "1. Descoberta de serviços de IA/Agentes abertos na LAN (Ollama 11434 / Qdrant 6333 / LiteLLM 4000 / n8n 5678 / LangFlow 7860)",
+        "2. Consulta direta a modelos ou bases vetoriais RAG sem autenticação nem auditoria de prompts",
+        "3. Exfiltração de dados corporativos via embeddings, abuso de GPU/tokens (Denial of Wallet) ou manipulação de fluxos de agentes",
       ],
     });
   }
@@ -582,7 +629,13 @@ export async function listProbes(env) {
 }
 
 function isValidPrivateRfc1918Target(target) {
-  const s = String(target || "").trim();
+  const s = String(target || "").trim().replace(/^\[|\]$/g, "");
+  // Dual-Stack IPv6 ULA single host (/128 only — never blind /64 sweep!)
+  if (s.includes(":")) {
+    const cleanV6 = s.replace(/\/128$/i, "").toLowerCase();
+    if (cleanV6.includes("/") || cleanV6 === "::1" || cleanV6 === "::") return false;
+    return /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+$/i.test(cleanV6);
+  }
   const singleOrRange = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-(\d{1,3})|\/(\d{1,2}))?$/.exec(s);
   if (!singleOrRange) return false;
   const a = Number(singleOrRange[1]);

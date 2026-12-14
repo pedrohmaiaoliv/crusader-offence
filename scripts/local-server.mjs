@@ -23,9 +23,9 @@ const MIME_TYPES = {
 };
 
 export const PORT_PROFILES = {
-  fast: [21, 22, 23, 80, 135, 443, 445, 2375, 3306, 3389, 5432, 6379, 8080, 8788, 8789, 27017],
-  standard: [21, 22, 23, 25, 53, 80, 135, 139, 443, 445, 1433, 2375, 3000, 3306, 3389, 5000, 5432, 5900, 6379, 8000, 8080, 8443, 8788, 8789, 9000, 9200, 27017],
-  deep: [21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 993, 995, 1433, 1521, 2375, 2376, 3000, 3306, 3389, 5000, 5432, 5900, 6379, 8000, 8080, 8443, 8788, 8789, 9000, 9090, 9200, 27017],
+  fast: [21, 22, 23, 80, 135, 443, 445, 2375, 3306, 3389, 5432, 6379, 8080, 8788, 8789, 11434, 27017],
+  standard: [21, 22, 23, 25, 53, 80, 135, 139, 443, 445, 1433, 2375, 3000, 3306, 3389, 4000, 5000, 5432, 5678, 5900, 6333, 6379, 7860, 8000, 8080, 8188, 8443, 8788, 8789, 9000, 9200, 11434, 27017],
+  deep: [21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 993, 995, 1433, 1521, 2375, 2376, 3000, 3306, 3389, 4000, 5000, 5432, 5678, 5900, 6333, 6379, 7860, 8000, 8080, 8188, 8443, 8788, 8789, 9000, 9090, 9200, 11434, 27017],
 };
 
 function loadDevVars() {
@@ -99,7 +99,9 @@ export function detectLocalSubnets() {
     for (const info of entries || []) {
       if (info.family === "IPv4" && !info.internal) {
         const parts = info.address.split(".");
-        out.push({ ip: info.address, cidr24: `${parts[0]}.${parts[1]}.${parts[2]}.0/24` });
+        out.push({ family: "ipv4", ip: info.address, cidr24: `${parts[0]}.${parts[1]}.${parts[2]}.0/24` });
+      } else if (info.family === "IPv6" && !info.internal && /^(?:fc|fd)/i.test(info.address)) {
+        out.push({ family: "ipv6", ip: info.address, cidr24: info.address });
       }
     }
   }
@@ -107,11 +109,20 @@ export function detectLocalSubnets() {
 }
 
 /**
- * Expand single IP ("192.168.15.1"), range ("192.168.15.1-50"), or full /24 CIDR (all 254 IPs!).
+ * Dual-Stack target expander: IPv4 single/range/CIDR (/24-/32), IPv6 loopback (::1) or explicit ULA host (/128).
  */
 export function expandTargetHosts(rawTarget, maxHosts = 254) {
-  const s = String(rawTarget || "").trim();
+  const s = String(rawTarget || "").trim().replace(/^\[|\]$/g, "");
   if (s === "localhost" || s === "127.0.0.1") return ["127.0.0.1"];
+  if (s === "::1") return ["::1"];
+  // Explicit private IPv6 ULA single host (never blind /64 sweep)
+  if (s.includes(":")) {
+    const cleanV6 = s.replace(/\/128$/i, "");
+    if (!cleanV6.includes("/") && /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+$/i.test(cleanV6)) {
+      return [cleanV6];
+    }
+    return [];
+  }
   const rangeM = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})-(\d{1,3})$/.exec(s);
   if (rangeM) {
     const [, prefix, startStr, endStr] = rangeM;
@@ -169,7 +180,13 @@ function probeTcpPort(host, port, timeoutMs = 350) {
         verifiedVuln = "ELASTIC_UNAUTH_CLUSTER";
         const clM = /"cluster_name"\s*:\s*"([^"]+)"/.exec(banner);
         banner = `Elasticsearch cluster=${clM ? clM[1] : "exposed"} (SEM AUTH!)`;
-      } else if ([80, 3000, 5000, 8000, 8080, 8788, 8789, 9000, 9090].includes(port) && /^HTTP\//i.test(rawResp)) {
+      } else if (port === 11434 && /"models"\s*:\s*\[/i.test(banner)) {
+        verifiedVuln = "OLLAMA_UNAUTH_API";
+        banner = "Ollama LLM /api/tags (SEM AUTENTICAÇÃO!)";
+      } else if (port === 6333 && /"collections"\s*:\s*\[/i.test(banner)) {
+        verifiedVuln = "QDRANT_UNAUTH_VECTORDB";
+        banner = "Qdrant Vector DB /collections (SEM AUTENTICAÇÃO!)";
+      } else if ([80, 3000, 4000, 5000, 5678, 7860, 8000, 8080, 8188, 8788, 8789, 9000, 9090].includes(port) && /^HTTP\//i.test(rawResp)) {
         const statusM = /^(HTTP\/[0-9.]+\s+\d{3}[^\r\n]*)/i.exec(rawResp);
         const srvM = /^Server:\s*([^\r\n]+)/im.exec(rawResp);
         const titleM = /<title[^>]*>([^<]{1,90})<\/title>/i.exec(rawResp);
@@ -191,11 +208,14 @@ function probeTcpPort(host, port, timeoutMs = 350) {
     sock.on("connect", () => {
       connected = true;
       try {
+        const hostHdr = host.includes(":") ? `[${host}]` : host;
         if (port === 6379) sock.write("PING\r\n");
-        else if (port === 2375) sock.write(`GET /version HTTP/1.0\r\nHost: ${host}\r\n\r\n`);
-        else if (port === 9200) sock.write(`GET / HTTP/1.0\r\nHost: ${host}\r\n\r\n`);
-        else if ([80, 3000, 5000, 8000, 8080, 8788, 8789, 9000, 9090].includes(port)) {
-          sock.write(`GET / HTTP/1.0\r\nHost: ${host}\r\nUser-Agent: Crusader-Offence/4.0\r\n\r\n`);
+        else if (port === 2375) sock.write(`GET /version HTTP/1.0\r\nHost: ${hostHdr}\r\n\r\n`);
+        else if (port === 9200) sock.write(`GET / HTTP/1.0\r\nHost: ${hostHdr}\r\n\r\n`);
+        else if (port === 11434) sock.write(`GET /api/tags HTTP/1.0\r\nHost: ${hostHdr}\r\n\r\n`);
+        else if (port === 6333) sock.write(`GET /collections HTTP/1.0\r\nHost: ${hostHdr}\r\n\r\n`);
+        else if ([80, 3000, 4000, 5000, 5678, 7860, 8000, 8080, 8188, 8788, 8789, 9000, 9090].includes(port)) {
+          sock.write(`GET / HTTP/1.0\r\nHost: ${hostHdr}\r\nUser-Agent: Crusader-Offence/4.0\r\n\r\n`);
         }
       } catch {}
       setTimeout(() => finish(true), 240);
