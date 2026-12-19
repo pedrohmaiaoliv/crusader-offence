@@ -138,16 +138,21 @@ export async function verifyCfAccessJwt(token, env) {
     const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1])));
     if (header?.alg !== "RS256") return null;
 
+    const cleanDomain = String(env.CF_ACCESS_TEAM_DOMAIN).replace(/^https?:\/\//, "").replace(/\/.*$/, "").trim();
+    const expectedIss = `https://${cleanDomain}`;
+    if (String(payload?.iss || "").replace(/\/+$/, "") !== expectedIss) return null;
+
     const now = Math.floor(Date.now() / 1000);
-    if (!payload?.exp || payload.exp < now - 30) return null;
-    if (payload.nbf && payload.nbf > now + 30) return null;
+    if (typeof payload?.exp !== "number" || payload.exp < now - 30) return null;
+    if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf > now + 30)) return null;
 
     const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (!audList.includes(env.CF_ACCESS_AUD)) return null;
 
-    const keys = await fetchJwks(env.CF_ACCESS_TEAM_DOMAIN);
+    const keys = await fetchJwks(cleanDomain);
     if (!keys || !keys.length) return null;
-    const jwk = keys.find((k) => !header.kid || k.kid === header.kid) || keys[0];
+    if (!header.kid) return null;
+    const jwk = keys.find((k) => k.kid === header.kid);
     if (!jwk) return null;
 
     const cryptoKey = await crypto.subtle.importKey(
@@ -164,13 +169,15 @@ export async function verifyCfAccessJwt(token, env) {
 
     const email = String(payload.email || payload.sub || "").trim();
     if (!email) return null;
+    const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => String(v).toLowerCase()) : [];
+    const hasMfa = amr.some((v) => ["mfa", "hwk", "otp", "swk", "fido", "webauthn"].includes(v));
     return {
       authenticated: true,
       auth_mode: "cf_access_sso",
       email,
       subject_id: email,
       role: "red_team_lead",
-      mfa_verified: true,
+      mfa_verified: hasMfa,
       logout_url: "/cdn-cgi/access/logout",
     };
   } catch {
@@ -183,8 +190,8 @@ export async function createOperatorSessionCookie(actor, secret, isHttps = true)
   const payload = {
     sub: actor.subject_id || "operator",
     email: actor.email || "operator@crusader-offence.local",
-    role: actor.role || "red_team_lead",
-    mfa: true,
+    role: "red_team_lead",
+    mfa: false,
     iat: now,
     exp: now + SESSION_TTL_SEC,
   };
@@ -222,7 +229,7 @@ export async function verifyOperatorSession(request, env) {
         email: "operator@crusader-offence",
         subject_id: "operator-api",
         role: "red_team_lead",
-        mfa_verified: true,
+        mfa_verified: false,
         logout_url: null,
       };
     }
@@ -246,8 +253,8 @@ export async function verifyOperatorSession(request, env) {
       auth_mode: "operator_session",
       email: String(payload.email || "operator@crusader-offence"),
       subject_id: String(payload.sub || "operator"),
-      role: String(payload.role || "red_team_lead"),
-      mfa_verified: Boolean(payload.mfa),
+      role: "red_team_lead",
+      mfa_verified: false,
       logout_url: "/api/v1/auth/logout",
     };
   } catch {
@@ -333,8 +340,8 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
       `probe.v2.${probeId}.${tsRaw}.${nonceRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
     );
     validSig = await timingSafeEqualStr(sig, expectedV2);
-  } else {
-    // Legacy v1 compatibility for probes not yet upgraded to v2 nonces
+  } else if (env?.ENV_MODE === "local-demo") {
+    // Legacy v1 compatibility allowed ONLY in local-demo; production requires v2 anti-replay nonce!
     const expectedV1 = await hmacSha256B64Url(
       secret,
       `probe.v1.${probeId}.${tsRaw}.${request.method.toUpperCase()}.${pathname}.${bodyHash}`
@@ -343,7 +350,7 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
   }
   if (!validSig) return null;
 
-  // Anti-replay enforcement: reject reused nonces (memory + KV backed across isolates)
+  // Anti-replay enforcement: memory check on all requests + KV persistence on mutating POSTs (prevents 14.4k/day KV exhaustion on idle GET /poll!)
   const replayToken = nonceRaw ? `${probeId}:${nonceRaw}` : `${probeId}:v1:${tsRaw}:${sig.slice(0, 24)}`;
   const nowMs = Date.now();
   const memSeen = probeNonceCache.get(replayToken);
@@ -353,7 +360,8 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
       if (exp <= nowMs) probeNonceCache.delete(k);
     }
   }
-  if (env?.TI_KV && nonceRaw) {
+  const isMutatingProbeReq = request.method.toUpperCase() !== "GET";
+  if (env?.TI_KV && nonceRaw && isMutatingProbeReq) {
     try {
       const kvKey = `probe:nonce:${replayToken}`;
       const existing = await env.TI_KV.get(kvKey);
@@ -371,7 +379,7 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
     probe_id: probeId,
     subject_id: probeId,
     role: "red_probe",
-    mfa_verified: true,
+    mfa_verified: false,
     nonce_verified: Boolean(nonceRaw),
   };
 }

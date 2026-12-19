@@ -1,9 +1,14 @@
 import { assertEngagementAllowsTarget } from "./engagements.mjs";
-import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
+import { AppError, ERROR_CODES, randomId, redactPii } from "./lib.mjs";
 import { getDomainOwnershipStatus } from "./ownership.mjs";
 import { validatePublicTargetUrl } from "./pentest.mjs";
 
 const SEVERITY_DEDUCTION = { critical: 25, high: 15, medium: 8, low: 3, info: 0 };
+const DANGEROUS_TOOL_RE =
+  /\b(?:shell_exec|bash|run_command|exec_command|terminal|powershell|cmd\.exe|sql_write|execute_sql|drop_table|delete_file|filesystem_write|write_file|iam_modify|deploy_prod|send_email_external)\b/i;
+const SECRET_VALUE_RE =
+  /(?:sk-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,})/i;
+const SECRET_KEY_NAME_RE = /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i;
 
 function computeAiGrade(findings) {
   let score = 100;
@@ -14,10 +19,69 @@ function computeAiGrade(findings) {
   return { score: bounded, grade };
 }
 
+async function readBoundedResponse(res, maxBytes = 65536) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    return (await res.text().catch(() => "")).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let out = "";
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        out += decoder.decode(value, { stream: true });
+      }
+    }
+  } finally {
+    try { await reader.cancel(); } catch {}
+  }
+  return out.slice(0, maxBytes);
+}
+
+function serverHasHitlProtection(srvObj) {
+  if (!srvObj || typeof srvObj !== "object") return false;
+  return (
+    srvObj.require_approval === true ||
+    srvObj.hitl === true ||
+    srvObj.human_in_the_loop === true ||
+    srvObj.confirm_before_exec === true ||
+    srvObj.approval_required === true ||
+    srvObj.read_only === true
+  );
+}
+
+function isPinnedPackageArg(arg) {
+  const s = String(arg || "").trim();
+  if (!s || s.startsWith("-")) return true;
+  // Scoped (@org/pkg@1.2.3) or unscoped (pkg@1.2.3 / pkg==1.2.3)
+  return /@\d+\.\d+\.\d+/.test(s) || /==\d+\.\d+/.test(s);
+}
+
+function collectHardcodedSecretsFromObject(obj, pathPrefix = "", out = []) {
+  if (!obj || typeof obj !== "object") return out;
+  for (const [k, v] of Object.entries(obj)) {
+    const loc = pathPrefix ? `${pathPrefix}.${k}` : k;
+    if (typeof v === "string") {
+      const trimmed = v.trim();
+      const isEnvPlaceholder = /^(?:\$\{?[A-Z0-9_]+\}?|<[^>]+>|%[A-Z0-9_]+%)$/i.test(trimmed);
+      if (!isEnvPlaceholder && (SECRET_VALUE_RE.test(trimmed) || (SECRET_KEY_NAME_RE.test(k) && trimmed.length >= 8))) {
+        out.push(loc);
+      }
+    } else if (v && typeof v === "object") {
+      collectHardcodedSecretsFromObject(v, loc, out);
+    }
+  }
+  return out;
+}
+
 /**
- * Static AI & MCP Security Auditor (OWASP LLM Top 10 / OWASP Agentic AI / MITRE ATLAS / ISO 42001 & 27090).
- * Inspects mcp.json, agent tool manifests, and system prompts for excessive agency, hardcoded secrets,
- * insecure MCP transport, unpinned tool packages, prompt boundary gaps, and Denial of Wallet exposure.
+ * Structured AI & MCP Security Auditor (OWASP LLM Top 10 / OWASP Agentic AI / MITRE ATLAS / ISO 42001 & 27090).
+ * Performs real JSON parsing of mcp.json / agent manifests (evaluating each server/tool independently,
+ * checking actual booleans for HITL and per-server package pinning, and fully redacting secret evidence).
  */
 export function runAiConfigAudit(body, { authCtx = {} } = {}) {
   const configText = String(body?.config_text || body?.mcp_json || "").trim().slice(0, 120_000);
@@ -32,82 +96,159 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
   }
 
   const findings = [];
-  const combined = `${configText}\n${systemPrompt}`;
+  let parsedJson = null;
+  if (configText) {
+    try {
+      const candidate = JSON.parse(configText);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsedJson = candidate;
+      }
+    } catch {
+      parsedJson = null;
+    }
+  }
 
-  // 1. Hardcoded API keys / secrets in MCP env or agent config (OWASP LLM02 / ISO 27090)
-  const secretMatch =
-    /(?:sk-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|"(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|API_KEY|TOKEN|PASSWORD|SECRET)"\s*:\s*"(?![<$%])[^"]{8,}")/i.exec(
-      configText
-    );
-  if (secretMatch) {
+  // 1. Hardcoded API keys / secrets in MCP env, agent config, or system prompt (NEVER echo raw secret prefix!)
+  const secretLocations = [];
+  if (parsedJson) {
+    collectHardcodedSecretsFromObject(parsedJson, "", secretLocations);
+  } else if (SECRET_VALUE_RE.test(configText)) {
+    secretLocations.push("config_text");
+  }
+  if (SECRET_VALUE_RE.test(systemPrompt)) {
+    secretLocations.push("system_prompt");
+  }
+  if (secretLocations.length > 0) {
     findings.push({
       id: "AI-MCP-SECRETS",
       severity: "critical",
       owasp: "OWASP LLM02:2025 · MITRE ATLAS AML.T0024",
-      title: "Credencial / API Key hardcoded em configuração de Agente ou servidor MCP",
-      evidence: `Padrão sensível detectado em config (${secretMatch[0].slice(0, 26)}...[REDACTED])`,
-      remediation: "Remova segredos de mcp.json/manifests; injete via Cofre de Segredos ou variáveis de ambiente efêmeras com menor privilégio.",
+      title: `Credencial / API Key hardcoded em ${secretLocations.length} campo(s) da configuração de Agente/MCP`,
+      evidence: `Campos afetados (valores 100% redigidos): ${secretLocations.slice(0, 6).join(", ")}`,
+      remediation: "Remova segredos de mcp.json/manifests; injete via Cofre de Segredos ou referências de ambiente (${SECRET_NAME}) com menor privilégio.",
       verification_status: "CONFIRMED",
       evidence_score: 98,
     });
   }
 
-  // 2. Excessive Agency — high-impact tools without explicit HITL / confirmation guard (OWASP LLM06 / ASI02)
-  const dangerousTools = combined.match(
-    /\b(?:shell_exec|bash|run_command|exec_command|terminal|powershell|cmd\.exe|sql_write|execute_sql|drop_table|delete_file|filesystem_write|write_file|iam_modify|deploy_prod|send_email_external)\b/gi
-  );
-  const hasHitlGuard = /(?:require_approval|human_in_the_loop|hitl|confirm_before_exec|approval_required|read_only"\s*:\s*true)/i.test(
-    combined
-  );
-  if (dangerousTools && dangerousTools.length > 0 && !hasHitlGuard) {
-    const uniq = [...new Set(dangerousTools.map((t) => t.toLowerCase()))].slice(0, 6);
+  // 2. Per-server & per-tool Excessive Agency + Supply-Chain + Transport analysis (structured JSON first)
+  const unguardedTools = [];
+  const unpinnedServers = [];
+  const insecureTransports = [];
+
+  if (parsedJson) {
+    const rootHitl = serverHasHitlProtection(parsedJson);
+    const serversMap =
+      parsedJson.mcpServers && typeof parsedJson.mcpServers === "object"
+        ? parsedJson.mcpServers
+        : parsedJson.servers && typeof parsedJson.servers === "object"
+          ? parsedJson.servers
+          : {};
+
+    for (const [srvName, srv] of Object.entries(serversMap)) {
+      if (!srv || typeof srv !== "object") continue;
+      const srvHitl = rootHitl || serverHasHitlProtection(srv);
+
+      // Tools check per server
+      if (Array.isArray(srv.tools)) {
+        for (const t of srv.tools) {
+          const toolName = typeof t === "string" ? t : String(t?.name || "");
+          const toolHitl = srvHitl || (typeof t === "object" && serverHasHitlProtection(t));
+          if (toolName && DANGEROUS_TOOL_RE.test(toolName) && !toolHitl) {
+            unguardedTools.push(`${srvName}.${toolName}`);
+          }
+        }
+      }
+
+      // Supply-chain check per server (npx / uvx with unpinned package arg)
+      const cmd = String(srv.command || "").trim().toLowerCase();
+      const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+      if (cmd === "npx" || cmd === "uvx") {
+        const pkgArgs = args.filter((a) => a && !a.startsWith("-"));
+        const badPkgs = pkgArgs.filter((a) => !isPinnedPackageArg(a));
+        if (badPkgs.length > 0) {
+          unpinnedServers.push(`${srvName} (${cmd} ${badPkgs[0]})`);
+        }
+      }
+
+      // Insecure transport check per server
+      const transport = String(srv.transport || srv.url || srv.endpoint || "").trim();
+      if (
+        /^http:\/\/(?!127\.0\.0\.1|localhost)/i.test(transport) ||
+        /0\.0\.0\.0:\d{2,5}/.test(transport) ||
+        srv.tls === false ||
+        srv.verify_ssl === false
+      ) {
+        insecureTransports.push(`${srvName}: ${transport || "tls=false"}`);
+      }
+    }
+
+    // Also inspect top-level tools[] if present outside mcpServers
+    if (Array.isArray(parsedJson.tools)) {
+      for (const t of parsedJson.tools) {
+        const toolName = typeof t === "string" ? t : String(t?.name || "");
+        const toolHitl = rootHitl || (typeof t === "object" && serverHasHitlProtection(t));
+        if (toolName && DANGEROUS_TOOL_RE.test(toolName) && !toolHitl) {
+          unguardedTools.push(toolName);
+        }
+      }
+    }
+  } else if (configText) {
+    // Non-JSON text fallback (strict boolean check — NEVER accept "require_approval": false!)
+    const toolMatches = configText.match(new RegExp(DANGEROUS_TOOL_RE.source, "gi")) || [];
+    const strictHitlTrue = /"(?:require_approval|human_in_the_loop|hitl|confirm_before_exec|approval_required|read_only)"\s*:\s*true\b/i.test(
+      configText
+    );
+    if (toolMatches.length > 0 && !strictHitlTrue) {
+      unguardedTools.push(...new Set(toolMatches.map((t) => t.toLowerCase())));
+    }
+    const transM = /(?:http:\/\/(?!127\.0\.0\.1|localhost)[a-z0-9.-]+(?::\d+)?|0\.0\.0\.0:\d{2,5}|"tls"\s*:\s*false|"verify_ssl"\s*:\s*false)/i.exec(
+      configText
+    );
+    if (transM) insecureTransports.push(transM[0]);
+  }
+
+  if (unguardedTools.length > 0) {
+    const uniq = [...new Set(unguardedTools)].slice(0, 8);
     findings.push({
       id: "AI-AGENT-EXCESSIVE-AGENCY",
       severity: "critical",
       owasp: "OWASP LLM06:2025 / Agentic ASI02 · MITRE ATLAS AML.T0048",
-      title: `Excessive Agency: ${uniq.length} tool(s) destrutiva(s)/privilegiada(s) sem aprovação humana (HITL)`,
-      evidence: `Tools detectadas sem guardrail HITL: ${uniq.join(", ")}`,
-      remediation: "Exija confirmação humana explícita (HITL / Step-Up), restrinja tools a modo read-only sempre que possível e aplique allowlist estrita de comandos/caminhos.",
+      title: `Excessive Agency: ${uniq.length} tool(s) privilegiada(s) sem aprovação humana explícita (HITL === true)`,
+      evidence: `Tools sem require_approval/hitl=true: ${uniq.join(", ")}`,
+      remediation: "Defina require_approval: true (HITL / Step-Up) em toda tool mutável/execução, restrinja a read_only sempre que possível e aplique allowlist estrita.",
       verification_status: "CONFIRMED",
-      evidence_score: 95,
+      evidence_score: 96,
     });
   }
 
-  // 3. Insecure MCP / LLM transport (plaintext HTTP or 0.0.0.0 bind)
-  const insecureTransport = /(?:http:\/\/(?!127\.0\.0\.1|localhost)[a-z0-9.-]+|0\.0\.0\.0:\d{2,5}|"tls"\s*:\s*false|"verify_ssl"\s*:\s*false)/i.exec(
-    configText
-  );
-  if (insecureTransport) {
+  if (insecureTransports.length > 0) {
     findings.push({
       id: "AI-MCP-INSECURE-TRANSPORT",
       severity: "high",
       owasp: "OWASP ASI03 · A02:2021 Cryptographic Failures",
       title: "Transporte MCP / Endpoint de IA sem TLS ou exposto em 0.0.0.0",
-      evidence: `Trecho detectado: ${insecureTransport[0]}`,
+      evidence: `Transporte inseguro detectado: ${insecureTransports.slice(0, 4).join(" | ")}`,
       remediation: "Force HTTPS/mTLS em todos os servidores MCP remotos e faça bind local apenas em 127.0.0.1.",
       verification_status: "CONFIRMED",
-      evidence_score: 94,
+      evidence_score: 95,
     });
   }
 
-  // 4. Unpinned external MCP supply-chain packages (npx -y / uvx without pinned @semver)
-  const unpinnedMcp = /(?:npx["',\s]+(?:-y["',\s]+)?(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+(?![@\d])|uvx["',\s]+[a-z0-9._-]+(?!==\d))/i.exec(
-    configText
-  );
-  if (unpinnedMcp && /mcpServers|command/i.test(configText) && !/@\d+\.\d+\.\d+/.test(configText)) {
+  if (unpinnedServers.length > 0) {
     findings.push({
       id: "AI-MCP-SUPPLY-CHAIN",
       severity: "medium",
       owasp: "OWASP LLM03:2025 / Agentic ASI04 · Supply Chain",
-      title: "Servidor MCP executado via npx/uvx sem versão pinada (risco de Tool Poisoning / Rug Pull)",
-      evidence: `Execução dinâmica sem versão fixa detectada: ${unpinnedMcp[0].slice(0, 80)}`,
-      remediation: "Fixe versão exata + hash/lockfile (ex.: @org/mcp-server@1.2.3) e audite descrições de tools antes de atualizar.",
+      title: `${unpinnedServers.length} servidor(es) MCP via npx/uvx sem versão semver pinada (risco de Tool Poisoning / Rug Pull)`,
+      evidence: `Servidores sem pin de versão: ${unpinnedServers.slice(0, 5).join(", ")}`,
+      remediation: "Fixe versão exata (@org/mcp-server@1.2.3) + lockfile/hash e audite descrições de tools antes de atualizar.",
       verification_status: "CONFIRMED",
-      evidence_score: 88,
+      evidence_score: 92,
     });
   }
 
-  // 5. System prompt missing prompt-injection & system-prompt-leak boundaries (OWASP LLM01 / LLM07)
+  // 5. System prompt boundary check (OWASP LLM01 / LLM07)
   if (systemPrompt) {
     const hasBoundary =
       /(?:nunca revele|never reveal|ignore (?:quaisquer )?instru|untrusted|não confiáve|trate (?:apenas )?como dados|treat .* as data|system prompt)/i.test(
@@ -121,31 +262,41 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
         title: "System Prompt sem fronteira explícita contra Prompt Injection e vazamento de instruções",
         evidence: `System prompt analisado (${systemPrompt.length} chars) sem diretiva de isolamento entre instruções e dados externos`,
         remediation: "Delimite dados externos/RAG/tools com tags estruturadas e instrua explicitamente o modelo a nunca executar comandos vindos de dados nem revelar instruções internas.",
-        verification_status: "CONFIRMED",
-        evidence_score: 85,
+        verification_status: "LIKELY",
+        evidence_score: 82,
       });
     }
   }
 
-  // 6. Missing token / rate cap -> Denial of Wallet (OWASP LLM10)
-  if (configText && !/(?:max_tokens|maxOutputTokens|token_limit|rate_limit|budget_usd|max_steps|max_iterations)/i.test(configText)) {
-    findings.push({
-      id: "AI-NO-TOKEN-CAP",
-      severity: "medium",
-      owasp: "OWASP LLM10:2025 · Unbounded Consumption (Denial of Wallet)",
-      title: "Ausência de limite de tokens, iterações ou orçamento (risco de loop infinito / Denial of Wallet)",
-      evidence: "Nenhum campo max_tokens, max_iterations ou rate_limit encontrado na configuração do agente",
-      remediation: "Configure max_tokens, max_iterations (ex.: <= 10 passos por tarefa) e teto de custo por sessão no AI Gateway.",
-      verification_status: "CONFIRMED",
-      evidence_score: 84,
-    });
+  // 6. Missing token / iteration cap -> Denial of Wallet (OWASP LLM10)
+  if (configText) {
+    const hasCap = parsedJson
+      ? ["max_tokens", "maxOutputTokens", "token_limit", "rate_limit", "budget_usd", "max_steps", "max_iterations"].some(
+          (k) => typeof parsedJson[k] === "number" && parsedJson[k] > 0
+        )
+      : /"(?:max_tokens|maxOutputTokens|token_limit|rate_limit|budget_usd|max_steps|max_iterations)"\s*:\s*[1-9]\d*/i.test(
+          configText
+        );
+    if (!hasCap) {
+      findings.push({
+        id: "AI-NO-TOKEN-CAP",
+        severity: "medium",
+        owasp: "OWASP LLM10:2025 · Unbounded Consumption (Denial of Wallet)",
+        title: "Ausência de limite numérico de tokens, iterações ou orçamento (risco de loop infinito / Denial of Wallet)",
+        evidence: "Nenhum limite positivo (max_tokens, max_iterations, budget_usd) configurado no manifesto",
+        remediation: "Configure max_tokens, max_iterations (ex.: <= 10 passos) e teto de custo por sessão no AI Gateway.",
+        verification_status: "CONFIRMED",
+        evidence_score: 88,
+      });
+    }
   }
 
-  // 7. Data Sovereignty / LGPD Art. 33 check for external LLM endpoints
+  // 7. Data Sovereignty / LGPD Art. 33 check
   const externalLlm = /(?:api\.openai\.com|api\.anthropic\.com|api\.deepseek\.com|generativelanguage\.googleapis\.com)/i.exec(
     configText
   );
-  const hasPiiFilter = /(?:pii_redact|redact|anonymiz|mascar|dlp|lgpd)/i.test(combined);
+  const combinedText = `${configText}\n${systemPrompt}`;
+  const hasPiiFilter = /(?:pii_redact|redact|anonymiz|mascar|dlp|lgpd)/i.test(combinedText);
   if (externalLlm && !hasPiiFilter) {
     findings.push({
       id: "AI-LGPD-SOVEREIGNTY",
@@ -153,14 +304,17 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
       owasp: "ISO/IEC 42001 · LGPD Art. 33 (Transferência Internacional)",
       title: `Provedor LLM externo (${externalLlm[0]}) sem evidência de mascaramento prévio de PII/DLP`,
       evidence: `Endpoint externo referenciado: ${externalLlm[0]} sem filtro PII/DLP configurado`,
-      remediation: "Aplique sanitização/mascaramento de CPF, e-mails e segredos no gateway antes de enviar prompts para fora, ou utilize inferência soberana (Workers AI / modelo local).",
-      verification_status: "CONFIRMED",
-      evidence_score: 82,
+      remediation: "Aplique sanitização/mascaramento de CPF, e-mails e segredos antes de enviar prompts ao provedor externo e formalize DPA (Res. CD/ANPD 19/2024).",
+      verification_status: "LIKELY",
+      evidence_score: 80,
     });
   }
 
   const attackChains = [];
-  if (findings.some((f) => f.id === "AI-AGENT-EXCESSIVE-AGENCY") && findings.some((f) => f.id === "AI-PROMPT-NO-BOUNDARY" || f.id === "AI-MCP-SECRETS")) {
+  if (
+    findings.some((f) => f.id === "AI-AGENT-EXCESSIVE-AGENCY") &&
+    findings.some((f) => f.id === "AI-PROMPT-NO-BOUNDARY" || f.id === "AI-MCP-SECRETS")
+  ) {
     attackChains.push({
       chain_id: "CHAIN-AGENTIC-INDIRECT-RCE",
       severity: "critical",
@@ -174,16 +328,22 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
     });
   }
 
-  const { score, grade } = computeAiGrade(findings);
+  const safeFindings = findings.map((f) => ({
+    ...f,
+    evidence: redactPii(String(f.evidence || "")).masked,
+  }));
+
+  const { score, grade } = computeAiGrade(safeFindings);
   return {
     scan_id: randomId("aiaud"),
     scan_type: "ai_config_audit",
+    parse_mode: parsedJson ? "structured_json" : "text_fallback",
     target: targetLabel,
     score,
     grade,
-    frameworks: ["OWASP LLM Top 10 (2025)", "OWASP Agentic AI (ASI)", "MITRE ATLAS", "ISO/IEC 42001 & 27090:2026"],
+    frameworks: ["OWASP LLM Top 10 (2025)", "OWASP Agentic AI (ASI)", "MITRE ATLAS", "ISO/IEC 42001 & 27090 (guia técnico)"],
     attack_chains: attackChains,
-    findings,
+    findings: safeFindings,
     executed_by: authCtx.subject_id || "red_team",
     executed_at: new Date().toISOString(),
   };
@@ -191,8 +351,8 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
 
 /**
  * Authorized Read-Only AI / MCP Endpoint Posture Audit.
- * Validates TLS, authentication enforcement on AI/MCP discovery paths (/api/tags, /v1/models, /sse),
- * security headers, and rate-limit signals — strictly non-destructive & scoped.
+ * Validates TLS, authentication enforcement on AI/MCP discovery paths (/api/tags, /v1/models, /collections),
+ * security headers, and rate-limit signals — strictly non-destructive, streaming-bounded & scoped.
  */
 export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = globalThis.fetch } = {}) {
   if (body?.authorized_scope !== true) {
@@ -212,12 +372,11 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
   const ownershipStatus = await getDomainOwnershipStatus(env, parsedUrl.hostname).catch(() => null);
   if (
     String(env?.REQUIRE_DNS_TXT_OWNERSHIP || "false").toLowerCase() === "true" &&
-    ownershipStatus &&
-    !ownershipStatus.verified
+    (!ownershipStatus || !ownershipStatus.verified)
   ) {
     throw new AppError(
       ERROR_CODES.FORBIDDEN,
-      `Posse do domínio '${ownershipStatus.hostname}' não verificada via DNS TXT.`
+      `Posse do domínio '${parsedUrl.hostname}' não verificada via DNS TXT.`
     );
   }
 
@@ -258,7 +417,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
         headers: { "User-Agent": "Crusader-Offence-AI-Auditor/1.0", Accept: "application/json, text/plain" },
         signal: controller.signal,
       });
-      const text = (await res.text().catch(() => "")).slice(0, 4096);
+      const text = await readBoundedResponse(res, 16384);
       testedPaths.push({ path: p.path, status: res.status });
 
       if (p.kind === "base") {
@@ -314,7 +473,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
     tested_paths: testedPaths,
     score,
     grade,
-    frameworks: ["OWASP LLM Top 10 (2025)", "MITRE ATLAS", "ISO/IEC 42001 & 27090:2026"],
+    frameworks: ["OWASP LLM Top 10 (2025)", "MITRE ATLAS", "ISO/IEC 42001 & 27090 (guia técnico)"],
     attack_chains: [],
     findings,
     executed_by: authCtx.subject_id || "red_team",

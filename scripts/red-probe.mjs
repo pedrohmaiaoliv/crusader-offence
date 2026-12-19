@@ -42,8 +42,8 @@ if (!PROBE_SECRET || PROBE_SECRET.length < 16) {
 }
 
 const PROBE_ID = (process.env.PROBE_ID || `probe-${os.hostname()}`).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
-const POLL_MS = Math.max(4000, Number(process.env.PROBE_POLL_MS || 6000));
-const HEARTBEAT_EVERY_MS = Math.max(60000, Number(process.env.PROBE_HEARTBEAT_MS || 120000));
+const POLL_MS = Math.max(4000, Number(process.env.PROBE_POLL_MS || 8000));
+const HEARTBEAT_EVERY_MS = Math.max(120000, Number(process.env.PROBE_HEARTBEAT_MS || 300000));
 const ALLOWED_PREFIXES = (process.env.PROBE_ALLOWED_PREFIXES || "")
   .split(",")
   .map((s) => s.trim())
@@ -62,8 +62,10 @@ function detectNmapInstalled() {
 const HAS_NMAP = detectNmapInstalled();
 
 function isSafeRemoteLanTarget(target) {
-  const s = String(target || "").trim();
-  if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)[0-9./-]+$/.test(s)) return false;
+  const s = String(target || "").trim().replace(/^\[|\]$/g, "");
+  const isV4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)[0-9./-]+$/.test(s);
+  const isV6Ula = /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+(?:\/128)?$/i.test(s);
+  if (!isV4 && !isV6Ula) return false;
   if (ALLOWED_PREFIXES.length > 0 && !ALLOWED_PREFIXES.some((p) => s.startsWith(p))) return false;
   return true;
 }

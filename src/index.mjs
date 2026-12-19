@@ -154,17 +154,21 @@ export default {
         if (isProbeResult) {
           const body = rawBody ? JSON.parse(rawBody) : {};
           const report = runInternalImport(body, { authCtx: probeActor });
-          await saveScanHistory(env, report);
+          // Validate job state & ownership BEFORE persisting scan history!
           const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id);
+          await saveScanHistory(env, report);
           return jsonRes({ ok: true, job, scan_id: report.scan_id });
         }
       }
 
       // Least-privilege LAN Agent import route: accepts dedicated AGENT_IMPORT_TOKEN ONLY on /api/v1/internal/import
       if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
-        const importActor = (await resolveActor(request, env)).authenticated
-          ? await resolveActor(request, env)
-          : await verifyAgentImportToken(request, env);
+        const importAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `import:${clientIp}`, 20);
+        if (!importAllowed) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de importações excedido" } }, 429);
+        }
+        const resolved = await resolveActor(request, env);
+        const importActor = resolved.authenticated ? resolved : await verifyAgentImportToken(request, env);
         if (!importActor || !importActor.authenticated) {
           throw new AppError(
             ERROR_CODES.UNAUTHENTICATED,
@@ -175,6 +179,14 @@ export default {
         const report = runInternalImport(body, { authCtx: importActor });
         await saveScanHistory(env, report);
         return jsonRes(report);
+      }
+
+      // Rate limit Bearer token brute-force attempts BEFORE validating OPERATOR_ACCESS_KEY
+      if ((request.headers.get("Authorization") || "").startsWith("Bearer ")) {
+        const bearerAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `bearer:${clientIp}`, 30);
+        if (!bearerAllowed) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de autenticação Bearer excedido" } }, 429);
+        }
       }
 
       // Human / Operator identity resolution (fail-closed!)
@@ -252,10 +264,11 @@ export default {
       if (url.pathname === "/api/v1/recon" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         let engagementContext = null;
-        if (body?.engagement_id && body?.domain) {
+        const reconTarget = body?.domain || body?.url || "";
+        if (body?.engagement_id && reconTarget) {
           engagementContext = await assertEngagementAllowsTarget(env, String(body.engagement_id).trim(), {
             kind: "domain",
-            target: body.domain,
+            target: reconTarget,
           });
         }
         const report = await runExternalRecon(env, body, { authCtx: actor });

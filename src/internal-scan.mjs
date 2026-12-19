@@ -115,18 +115,20 @@ const BANNER_CVE_SIGNATURES = [
     cvss: 9.8,
     severity: "critical",
     cisa_kev: true,
-    re: /Jenkins\s+(?:2\.(?:[0-3]\d\d|4[0-3]\d|44[01]))\b/i,
-    title: "Jenkins CLI Arbitrary File Read → RCE (CISA KEV)",
-    remediation: "Atualize o Jenkins para >= 2.442 / LTS >= 2.426.3 imediatamente.",
+    // Excludes patched LTS 2.426.3+ and weekly >= 2.442
+    re: /Jenkins\s+2\.(?:[0-3]\d\d|4(?:[01]\d|2[0-5]|26\.[0-2]|2[7-9]|3\d|40(?!\.1)|41))\b/i,
+    title: "Jenkins CLI Arbitrary File Read → RCE (CISA KEV — validar versão exata/LTS)",
+    remediation: "Atualize o Jenkins para >= 2.442 ou LTS >= 2.426.3 imediatamente.",
   },
   {
     cve_id: "CVE-2017-0144",
     cvss: 9.8,
     severity: "critical",
     cisa_kev: true,
-    re: /(?:SMBv1|Samba\s+3\.)/i,
-    title: "SMBv1 / Samba 3.x exposto — vetor EternalBlue / WannaCry (CISA KEV)",
-    remediation: "Desative SMBv1 imediatamente e atualize Samba/Windows Server.",
+    // Strictly Windows SMBv1 (never map Samba 3.x Linux to Windows srv.sys EternalBlue!)
+    re: /(?:SMBv1|Windows\s+(?:Server\s+200[38]|7|XP|Vista)[^,\n]*SMB)/i,
+    title: "Windows SMBv1 exposto — vetor EternalBlue / WannaCry (CISA KEV)",
+    remediation: "Desative SMBv1 imediatamente e aplique MS17-010 / atualize Windows Server.",
   },
   {
     cve_id: "CVE-2019-10149",
@@ -365,10 +367,10 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
           cvss: cve.cvss,
           cisa_kev: cve.cisa_kev,
           title: `${h.ip}:${portNum} — ${cve.cve_id} (CVSS ${cve.cvss}) · ${cve.title}`,
-          evidence: `Banner real capturado em ${h.ip}:${portNum}: ${b}${cve.cisa_kev ? " · PRESENTE NO CATÁLOGO CISA KEV" : ""}`,
+          evidence: `Banner capturado em ${h.ip}:${portNum}: ${b} (requer validação de backport de distro Linux/OS)${cve.cisa_kev ? " · PRESENTE NO CATÁLOGO CISA KEV" : ""}`,
           remediation: cve.remediation,
-          verification_status: "CONFIRMED",
-          evidence_score: 97,
+          verification_status: "LIKELY",
+          evidence_score: 72,
         });
       }
       if (/(OpenSSH[_/\s]+[4-7]\.|Apache\/2\.2|IIS\/[67]\.|vsftpd\s+2\.3\.4|SMBv1|PHP\/[57]\.)/i.test(b)) {
@@ -400,72 +402,81 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
     }
   }
 
-  // Compose Internal Network Attack Chains
+  // Compose Internal Network Attack Chains PER HOST (prevents false cross-host chains!)
   const chains = [];
-  if (openPortSet.has(445) && openPortSet.has(3389)) {
-    chains.push({
-      chain_id: "CHAIN-INTERNAL-RANSOMWARE-LATERAL",
-      severity: "critical",
-      mitre: "T1021.002 → T1021.001 → T1486",
-      title: "Corredor de Ransomware & Movimento Lateral (SMB 445 + RDP 3389 expostos na LAN)",
-      steps: [
-        "1. Enumeração de compartilhamentos/AD via SMB (porta 445) na rede interna",
-        "2. Reuso de credenciais / Pass-the-Hash para login interativo via RDP (porta 3389)",
-        "3. Propagação lateral de ransomware em múltiplos servidores internos",
-      ],
-    });
-  }
-  if (openPortSet.has(2375)) {
-    chains.push({
-      chain_id: "CHAIN-INTERNAL-CONTAINER-ESCAPE",
-      severity: "critical",
-      mitre: "T1610 → T1611",
-      title: "Execução Remota como Root via Docker API (2375) sem Autenticação",
-      steps: [
-        "1. Conexão direta à porta TCP 2375 sem mTLS",
-        "2. Criação de container privilegiado montando '/' do host",
-        "3. Comprometimento total (root) do servidor de infraestrutura",
-      ],
-    });
-  }
-  if ([1433, 3306, 5432, 6379, 27017, 9200].some((p) => openPortSet.has(p))) {
-    chains.push({
-      chain_id: "CHAIN-INTERNAL-DATA-EXFIL",
-      severity: "high",
-      mitre: "T1046 → T1005",
-      title: "Exposição Direta de Bancos de Dados na Rede Interna (Risco LGPD Art. 48)",
-      steps: [
-        "1. Descoberta de portas de banco/cache abertas na LAN (SQL/Postgres/Redis/Mongo/Elastic)",
-        "2. Acesso direto a partir de estação comprometida sem segmentação de VLAN",
-        "3. Extração em massa de dados pessoais/corporativos",
-      ],
-    });
-  }
-  if ([4000, 5678, 6333, 7860, 8188, 11434].some((p) => openPortSet.has(p))) {
-    chains.push({
-      chain_id: "CHAIN-INTERNAL-SHADOW-AI-EXPOSED",
-      severity: "critical",
-      mitre: "AML.T0040 → AML.T0024 → AML.T0048",
-      title: "Infraestrutura de IA / Agentes / RAG Exposta na Rede Interna (Shadow AI · ISO 42001)",
-      steps: [
-        "1. Descoberta de serviços de IA/Agentes abertos na LAN (Ollama 11434 / Qdrant 6333 / LiteLLM 4000 / n8n 5678 / LangFlow 7860)",
-        "2. Consulta direta a modelos ou bases vetoriais RAG sem autenticação nem auditoria de prompts",
-        "3. Exfiltração de dados corporativos via embeddings, abuso de GPU/tokens (Denial of Wallet) ou manipulação de fluxos de agentes",
-      ],
-    });
-  }
-  if (openPortSet.has(23) || openPortSet.has(21)) {
-    chains.push({
-      chain_id: "CHAIN-INTERNAL-CLEARTEXT-SNIFF",
-      severity: "high",
-      mitre: "T1040 → T1078",
-      title: "Captura de Credenciais em Texto Claro na Rede Interna (Telnet/FTP)",
-      steps: [
-        "1. Tráfego Telnet (23) ou FTP (21) trafega senhas sem criptografia na LAN",
-        "2. Interceptação passiva (sniffing/ARP) recupera credenciais administrativas",
-        "3. Elevação de privilégio e pivoteamento lateral",
-      ],
-    });
+  const addedChainIds = new Set();
+  for (const h of normalizedHosts) {
+    const hp = new Set(h.open_ports.map((p) => p.port));
+    if (hp.has(445) && hp.has(3389) && !addedChainIds.has("CHAIN-INTERNAL-RANSOMWARE-LATERAL")) {
+      addedChainIds.add("CHAIN-INTERNAL-RANSOMWARE-LATERAL");
+      chains.push({
+        chain_id: "CHAIN-INTERNAL-RANSOMWARE-LATERAL",
+        severity: "critical",
+        mitre: "T1021.002 → T1021.001 → T1486",
+        title: `Corredor de Ransomware & Movimento Lateral no host ${h.ip} (SMB 445 + RDP 3389 expostos)`,
+        steps: [
+          `1. Enumeração de compartilhamentos/AD via SMB (porta 445) no host ${h.ip}`,
+          `2. Reuso de credenciais / Pass-the-Hash para login interativo via RDP (porta 3389) em ${h.ip}`,
+          "3. Propagação lateral de ransomware em servidores internos",
+        ],
+      });
+    }
+    if (hp.has(2375) && !addedChainIds.has("CHAIN-INTERNAL-CONTAINER-ESCAPE")) {
+      addedChainIds.add("CHAIN-INTERNAL-CONTAINER-ESCAPE");
+      chains.push({
+        chain_id: "CHAIN-INTERNAL-CONTAINER-ESCAPE",
+        severity: "critical",
+        mitre: "T1610 → T1611",
+        title: `Execução Remota como Root via Docker API (2375) sem Autenticação em ${h.ip}`,
+        steps: [
+          `1. Conexão direta à porta TCP 2375 sem mTLS em ${h.ip}`,
+          "2. Criação de container privilegiado montando '/' do host",
+          "3. Comprometimento total (root) do servidor de infraestrutura",
+        ],
+      });
+    }
+    if ([1433, 3306, 5432, 6379, 27017, 9200].some((p) => hp.has(p)) && !addedChainIds.has("CHAIN-INTERNAL-DATA-EXFIL")) {
+      addedChainIds.add("CHAIN-INTERNAL-DATA-EXFIL");
+      chains.push({
+        chain_id: "CHAIN-INTERNAL-DATA-EXFIL",
+        severity: "high",
+        mitre: "T1046 → T1005",
+        title: `Exposição Direta de Bancos de Dados na Rede Interna em ${h.ip} (Risco LGPD Art. 48)`,
+        steps: [
+          `1. Descoberta de portas de banco/cache abertas no host ${h.ip} (SQL/Postgres/Redis/Mongo/Elastic)`,
+          "2. Acesso direto a partir de estação comprometida sem segmentação de VLAN",
+          "3. Extração em massa de dados pessoais/corporativos",
+        ],
+      });
+    }
+    if ([4000, 5678, 6333, 7860, 8188, 11434].some((p) => hp.has(p)) && !addedChainIds.has("CHAIN-INTERNAL-SHADOW-AI-EXPOSED")) {
+      addedChainIds.add("CHAIN-INTERNAL-SHADOW-AI-EXPOSED");
+      chains.push({
+        chain_id: "CHAIN-INTERNAL-SHADOW-AI-EXPOSED",
+        severity: "critical",
+        mitre: "AML.T0040 → AML.T0024 → AML.T0048",
+        title: `Infraestrutura de IA / Agentes / RAG Exposta em ${h.ip} (Shadow AI · ISO 42001)`,
+        steps: [
+          `1. Descoberta de serviços de IA/Agentes abertos em ${h.ip} (Ollama 11434 / Qdrant 6333 / LiteLLM 4000 / n8n 5678 / LangFlow 7860)`,
+          "2. Consulta direta a modelos ou bases vetoriais RAG sem autenticação nem auditoria de prompts",
+          "3. Exfiltração de dados corporativos via embeddings, abuso de GPU/tokens (Denial of Wallet) ou manipulação de fluxos de agentes",
+        ],
+      });
+    }
+    if ((hp.has(23) || hp.has(21)) && !addedChainIds.has("CHAIN-INTERNAL-CLEARTEXT-SNIFF")) {
+      addedChainIds.add("CHAIN-INTERNAL-CLEARTEXT-SNIFF");
+      chains.push({
+        chain_id: "CHAIN-INTERNAL-CLEARTEXT-SNIFF",
+        severity: "high",
+        mitre: "T1040 → T1078",
+        title: `Captura de Credenciais em Texto Claro em ${h.ip} (Telnet/FTP)`,
+        steps: [
+          `1. Tráfego Telnet (23) ou FTP (21) em ${h.ip} trafega senhas sem criptografia na LAN`,
+          "2. Interceptação passiva (sniffing/ARP) recupera credenciais administrativas",
+          "3. Elevação de privilégio e pivoteamento lateral",
+        ],
+      });
+    }
   }
 
   const { score, grade } = computeScore(findings);

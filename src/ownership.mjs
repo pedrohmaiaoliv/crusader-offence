@@ -1,4 +1,4 @@
-import { sha256Hex } from "./auth.mjs";
+import { hmacSha256B64Url } from "./auth.mjs";
 import { AppError, ERROR_CODES } from "./lib.mjs";
 
 const OWNED_SUITE_HOSTS = new Set([
@@ -35,16 +35,26 @@ export function isOwnedSuiteDomain(hostname) {
 }
 
 export async function computeOwnershipTxtRecord(hostname, env = {}) {
-  const seed =
-    (typeof env?.OPERATOR_ACCESS_KEY === "string" && env.OPERATOR_ACCESS_KEY.length >= 16
-      ? env.OPERATOR_ACCESS_KEY
-      : null) ||
-    (typeof env?.PROBE_HMAC_SECRET === "string" && env.PROBE_HMAC_SECRET.length >= 16
-      ? env.PROBE_HMAC_SECRET
-      : null) ||
-    "crusader-offence-ownership-seed";
-  const digest = await sha256Hex(`crusader-ownership-v1:${seed}:${hostname.toLowerCase()}`);
-  return `crusader-verify=${digest.slice(0, 20)}`;
+  // Never derive public DNS TXT tokens directly from OPERATOR_ACCESS_KEY (prevents offline cracking oracle!)
+  const dedicatedSecret =
+    typeof env?.OWNERSHIP_HMAC_SECRET === "string" && env.OWNERSHIP_HMAC_SECRET.length >= 16
+      ? env.OWNERSHIP_HMAC_SECRET
+      : null;
+  const fallbackSecret =
+    typeof env?.INTERNAL_BRIDGE_SECRET === "string" && env.INTERNAL_BRIDGE_SECRET.length >= 16
+      ? `ownership-subkey:${env.INTERNAL_BRIDGE_SECRET}`
+      : env?.ENV_MODE === "local-demo"
+        ? "local-demo-ownership-hmac-key"
+        : null;
+  const key = dedicatedSecret || fallbackSecret;
+  if (!key) {
+    throw new AppError(
+      ERROR_CODES.INTERNAL_ERROR,
+      "OWNERSHIP_HMAC_SECRET não configurada em produção — recusa gerar desafio DNS TXT com chave fraca"
+    );
+  }
+  const mac = await hmacSha256B64Url(key, `crusader-ownership-v2:${hostname.toLowerCase()}`);
+  return `crusader-verify=${mac.replace(/[^a-zA-Z0-9]/g, "").slice(0, 22).toLowerCase()}`;
 }
 
 export async function getDomainOwnershipStatus(env, rawTarget) {

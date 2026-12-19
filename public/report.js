@@ -54,7 +54,7 @@
       <h1>${escHtml(title)}</h1>
       <div class="sub">${escHtml(subtitle)}</div>
     </div>
-    <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;">Imprimir / Salvar PDF</button>
+    <span class="no-print" style="font-size:12px;color:#475569;">Pressione <strong>Ctrl+P</strong> para salvar em PDF</span>
   </div>
   <div class="kpis">
     ${kpis.map((k) => `<div class="kpi"><div class="l">${escHtml(k.label)}</div><div class="v">${escHtml(k.value)}</div></div>`).join("")}

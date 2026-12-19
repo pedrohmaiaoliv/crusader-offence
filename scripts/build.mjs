@@ -74,6 +74,7 @@ const workerConfig = {
     AGENT_IMPORT_TOKEN: { type: "secret" },
     PROBE_HMAC_SECRET: { type: "secret" },
     INTERNAL_BRIDGE_SECRET: { type: "secret" },
+    OWNERSHIP_HMAC_SECRET: { type: "secret" },
   },
   manifest: {
     type: "complete",
