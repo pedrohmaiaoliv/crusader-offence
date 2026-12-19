@@ -599,6 +599,17 @@ const PROBES_INDEX_KEY = "offence:probes:v1";
 const PROBE_JOBS_KEY = "offence:probe_jobs:v1";
 const PROBE_CONTROL_KEY = "offence:probe_control:v1";
 const memoryProbes = new Map();
+const memoryJobs = new Map();
+const JOB_STATUS_RANK = { queued: 1, running: 2, completed: 3, failed: 3, aborted: 3 };
+
+function cacheJobInMemory(job) {
+  if (!job?.job_id) return;
+  memoryJobs.set(job.job_id, job);
+  if (memoryJobs.size > 50) {
+    const oldest = memoryJobs.keys().next().value;
+    if (oldest) memoryJobs.delete(oldest);
+  }
+}
 
 export async function getProbeControlState(env) {
   if (!env?.TI_KV) return { enabled: true, updated_by: null, updated_at: null };
@@ -659,7 +670,8 @@ export async function listProbes(env) {
   const nowMs = Date.now();
   const probes = Array.from(merged.values()).map((p) => {
     const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));
-    return { ...p, age_seconds: ageSec, online: ageSec <= 180 };
+    // Default heartbeat is 300s (5m) to preserve KV Free Tier quota; allow 420s (7m) grace window
+    return { ...p, age_seconds: ageSec, online: ageSec <= 420 };
   });
   return { probes, control };
 }
@@ -740,6 +752,7 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
     scan_id: null,
     summary: null,
   };
+  cacheJobInMemory(job);
   await env.TI_KV.put(`offence:job:${job.job_id}`, JSON.stringify(job), { expirationTtl: 86400 });
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   const list = Array.isArray(prev) ? prev : [];
@@ -784,6 +797,7 @@ export async function claimNextProbeJob(env, probeId) {
 
     claimedJob = { ...candidate, status: "running", probe_id: probeId, started_at: new Date().toISOString() };
     list[i] = claimedJob;
+    cacheJobInMemory(claimedJob);
     await env.TI_KV.put(`offence:job:${claimedJob.job_id}`, JSON.stringify(claimedJob), { expirationTtl: 86400 });
     listChanged = true;
     break;
@@ -826,6 +840,7 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
       findings_count: report.findings.length,
     },
   };
+  cacheJobInMemory(updated);
   await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   if (Array.isArray(prev)) {
@@ -837,7 +852,13 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
 
 export async function getProbeJob(env, jobId) {
   if (!env?.TI_KV || !jobId) return null;
-  return env.TI_KV.get(`offence:job:${String(jobId).replace(/[^a-zA-Z0-9_-]/g, "")}`, "json");
+  const cleanId = String(jobId).replace(/[^a-zA-Z0-9_-]/g, "");
+  const kvJob = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  const memJob = memoryJobs.get(cleanId) || null;
+  if (memJob && (!kvJob || (JOB_STATUS_RANK[memJob.status] || 0) >= (JOB_STATUS_RANK[kvJob.status] || 0))) {
+    return memJob;
+  }
+  return kvJob;
 }
 
 export function buildInternalAgentScript(osType, originUrl, subnet = "192.168.15.0/24") {

@@ -218,7 +218,7 @@ function probeTcpPort(host, port, timeoutMs = 350) {
           sock.write(`GET / HTTP/1.0\r\nHost: ${hostHdr}\r\nUser-Agent: Crusader-Offence/4.0\r\n\r\n`);
         }
       } catch {}
-      setTimeout(() => finish(true), 240);
+      setTimeout(() => finish(true), Math.max(240, Math.min(450, Math.floor(timeoutMs * 0.8))));
     });
     sock.on("data", (chunk) => {
       rawResp += chunk.toString("utf8");
@@ -240,8 +240,10 @@ export async function runLiveLocalPortScan(rawTarget, customPorts = null, opts =
     throw new Error("Alvo inválido. Use IP (192.168.15.1), faixa (192.168.15.1-50), /24 (192.168.15.0/24) ou 127.0.0.1.");
   }
   for (const ip of ips) {
-    if (!/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(ip)) {
-      throw new Error(`Guardrail RoE: Scan TCP local direto permitido apenas para redes privadas RFC1918/localhost ('${ip}' bloqueado).`);
+    const isPrivateV4 = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(ip);
+    const isPrivateV6 = ip === "::1" || /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+$/i.test(ip);
+    if (!isPrivateV4 && !isPrivateV6) {
+      throw new Error(`Guardrail RoE: Scan TCP local direto permitido apenas para redes privadas RFC1918/ULA/localhost ('${ip}' bloqueado).`);
     }
   }
   const profile = PORT_PROFILES[opts.profile] ? opts.profile : "standard";
