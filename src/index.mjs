@@ -154,9 +154,10 @@ export default {
         if (isProbeResult) {
           const body = rawBody ? JSON.parse(rawBody) : {};
           const report = runInternalImport(body, { authCtx: probeActor });
-          // Validate job state & ownership BEFORE persisting scan history!
-          const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id);
-          await saveScanHistory(env, report);
+          // Validate job state & ownership first, then persist report BEFORE marking job completed
+          const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id, () =>
+            saveScanHistory(env, report)
+          );
           return jsonRes({ ok: true, job, scan_id: report.scan_id });
         }
       }

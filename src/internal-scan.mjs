@@ -795,7 +795,7 @@ export async function claimNextProbeJob(env, probeId) {
   return { job: claimedJob };
 }
 
-export async function completeProbeJob(env, jobId, report, expectedProbeId = null) {
+export async function completeProbeJob(env, jobId, report, expectedProbeId = null, onValidated = null) {
   if (!env?.TI_KV) return null;
   const cleanId = String(jobId || "").replace(/[^a-zA-Z0-9_-]/g, "");
   const existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
@@ -807,6 +807,10 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
   }
   if (expectedProbeId && existing.probe_id && existing.probe_id !== expectedProbeId) {
     throw new AppError(ERROR_CODES.FORBIDDEN, "Ownership inválido: este job pertence a outro Red Probe");
+  }
+  // Persist report BEFORE flipping job status to "completed" so pollers never observe completed with report=null
+  if (typeof onValidated === "function") {
+    await onValidated();
   }
   const updated = {
     ...existing,
