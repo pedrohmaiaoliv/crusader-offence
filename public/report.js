@@ -20,7 +20,15 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  function openPrintableReport(title, subtitle, kpis, sectionsHtml, footerHash) {
+  const TLP_COLORS = {
+    "TLP:CLEAR": { bg: "#e2e8f0", fg: "#0f172a" },
+    "TLP:GREEN": { bg: "#dcfce7", fg: "#166534" },
+    "TLP:AMBER": { bg: "#fef3c7", fg: "#92400e" },
+    "TLP:RED": { bg: "#fee2e2", fg: "#991b1b" },
+  };
+
+  function openPrintableReport(title, subtitle, kpis, sectionsHtml, footerHash, tlp = "TLP:AMBER") {
+    const tlpStyle = TLP_COLORS[tlp] || TLP_COLORS["TLP:AMBER"];
     const html = `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -28,6 +36,7 @@
 <title>${escHtml(title)}</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 28px; line-height: 1.45; }
+  .tlp-bar { background:${tlpStyle.bg}; color:${tlpStyle.fg}; font-weight:800; font-size:12px; letter-spacing:0.08em; padding:6px 12px; border-radius:6px; margin-bottom:14px; display:flex; justify-content:space-between; }
   .head { border-bottom: 3px solid #0284c7; padding-bottom: 12px; margin-bottom: 18px; display:flex; justify-content:space-between; align-items:flex-end; }
   h1 { margin: 0; font-size: 22px; color: #0f172a; }
   .sub { color: #475569; font-size: 13px; margin-top: 4px; }
@@ -49,6 +58,10 @@
 </style>
 </head>
 <body>
+  <div class="tlp-bar">
+    <span>CLASSIFICAÇÃO: ${escHtml(tlp)}</span>
+    <span>CRUSADER OFFENCE · PENTEST REPORT</span>
+  </div>
   <div class="head">
     <div>
       <h1>${escHtml(title)}</h1>
@@ -87,13 +100,17 @@
           `<tr><td><code>${escHtml(m.code)}</code></td><td>${escHtml(m.category)}</td><td><strong>${escHtml(m.status)}</strong></td></tr>`
       )
       .join("");
+    const RETEST_LABELS = { open: "ABERTO", mitigated: "MITIGADO", not_fixed: "NÃO CORRIGIDO", not_reproducible: "NÃO REPRODUZÍVEL" };
     const rows = (report.findings || [])
       .map(
-        (f) =>
-          `<tr><td><span class="sev sev-${escHtml(f.severity)}">${escHtml(f.severity)}</span><br/><small>${escHtml(f.verification_status || "LIKELY")} (${escHtml(f.evidence_score ?? 75)}%)</small></td>` +
+        (f) => {
+          const rtSt = RETEST_LABELS[f.retest_status || "open"] || "ABERTO";
+          const rtNote = f.retest_evidence ? `<br/><small>Reteste: ${escHtml(f.retest_evidence)}</small>` : "";
+          return `<tr><td><span class="sev sev-${escHtml(f.severity)}">${escHtml(f.severity)}</span><br/><small>${escHtml(f.verification_status || "LIKELY")} (${escHtml(f.evidence_score ?? 75)}%)</small><br/><strong>${escHtml(rtSt)}</strong></td>` +
           `<td><strong>${escHtml(f.id)}</strong><br/>${escHtml(f.owasp)}</td>` +
-          `<td><strong>${escHtml(f.title)}</strong><br/><code>${escHtml(f.evidence)}</code></td>` +
-          `<td>${escHtml(f.remediation)}</td></tr>`
+          `<td><strong>${escHtml(f.title)}</strong><br/><code>${escHtml(f.evidence)}</code>${rtNote}</td>` +
+          `<td>${escHtml(f.remediation)}</td></tr>`;
+        }
       )
       .join("");
     const jsEndpoints = report.js_analysis?.discovered_endpoints || [];
@@ -135,17 +152,20 @@
         ? `<h2>Patch &amp; Remediação Sugerida (DeepSeek AppSec N2)</h2><pre>${escHtml(report.ai_remediation)}</pre>`
         : "");
 
+    const rtSum = report.retest_summary || {};
+    const mitigatedTxt = rtSum.retested_count ? ` · ${rtSum.mitigated || 0} mitigado(s)` : "";
     openPrintableReport(
       `Laudo Executivo de Pentest (${String(report.scan_type || "DAST").toUpperCase()})`,
-      `Alvo autorizado: ${report.target} · Scan ID: ${report.scan_id}`,
+      `Alvo autorizado: ${report.target} · Scan ID: ${report.scan_id}${mitigatedTxt}`,
       [
         { label: "Nota (Grade)", value: report.grade },
         { label: "Score", value: `${report.score}/100` },
-        { label: "Achados / Chains", value: `${report.findings?.length || 0} / ${report.attack_chains?.length || 0}` },
+        { label: "Achados / Mitigados", value: `${report.findings?.length || 0} / ${rtSum.mitigated || 0}` },
         { label: "Críticos / Altos", value: (report.findings || []).filter((f) => f.severity === "critical" || f.severity === "high").length },
       ],
       sections,
-      report.scan_id
+      report.scan_id,
+      report.tlp || "TLP:AMBER"
     );
   }
 

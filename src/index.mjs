@@ -30,8 +30,17 @@ import {
 } from "./internal-scan.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 import { getDomainOwnershipStatus, verifyDomainOwnershipDnsTxt } from "./ownership.mjs";
-import { getPentestReport, listPentestHistory, runDastScan, runSastScan, saveScanHistory } from "./pentest.mjs";
+import {
+  getPentestReport,
+  listPentestHistory,
+  recordFindingRetest,
+  runDastScan,
+  runSastScan,
+  saveScanHistory,
+  updateReportTlp,
+} from "./pentest.mjs";
 import { runExternalRecon, runJwtAudit } from "./recon.mjs";
+import { verifyTotpCode } from "./totp.mjs";
 
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -107,10 +116,80 @@ export default {
         if (!provided || !(await timingSafeEqualStr(provided, expectedKey))) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Chave de acesso de operador inválida");
         }
+        const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
+        let mfaVerified = false;
+        let mfaAt = null;
+        if (totpCode) {
+          if (!env?.TOTP_MFA_SECRET || String(env.TOTP_MFA_SECRET).trim().length < 16) {
+            throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
+          }
+          const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
+            replayNamespace: "offence-login",
+            kv: env?.TI_KV,
+          });
+          if (!totpCheck.valid) {
+            throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
+          }
+          mfaVerified = true;
+          mfaAt = Math.floor(Date.now() / 1000);
+        }
         const email = String(body?.email || "operator@crusader-offence").replace(/[^a-zA-Z0-9._@+-]/g, "").slice(0, 80) || "operator@crusader-offence";
         const actorObj = { subject_id: email.split("@")[0] || "operator", email, role: "red_team_lead" };
-        const cookie = await createOperatorSessionCookie(actorObj, expectedKey, url.protocol === "https:");
-        return jsonRes({ ok: true, authenticated: true, actor: actorObj }, 200, { "Set-Cookie": cookie });
+        const cookie = await createOperatorSessionCookie(actorObj, expectedKey, url.protocol === "https:", {
+          mfa: mfaVerified,
+          mfa_at: mfaAt,
+        });
+        return jsonRes(
+          {
+            ok: true,
+            authenticated: true,
+            actor: actorObj,
+            mfa_verified: mfaVerified,
+            step_up_method: mfaVerified ? "totp_rfc6238" : null,
+            step_up_expires_in_sec: mfaVerified ? 900 : null,
+          },
+          200,
+          { "Set-Cookie": cookie }
+        );
+      }
+
+      if (url.pathname === "/api/v1/auth/step-up" && request.method === "POST") {
+        const allowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `totp:${clientIp}`, 10);
+        if (!allowed) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Muitas tentativas de 2FA. Aguarde 1 minuto." } }, 429);
+        }
+        const currentActor = await resolveActor(request, env);
+        if (!currentActor.authenticated) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Sessão autenticada obrigatória para Step-Up 2FA");
+        }
+        const expectedKey = env?.OPERATOR_ACCESS_KEY;
+        if (!expectedKey || expectedKey.length < 16) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "OPERATOR_ACCESS_KEY não configurada");
+        }
+        if (!env?.TOTP_MFA_SECRET || String(env.TOTP_MFA_SECRET).trim().length < 16) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
+        }
+        const body = await request.json().catch(() => ({}));
+        const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
+        const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
+          replayNamespace: "offence-stepup",
+          kv: env?.TI_KV,
+        });
+        if (!totpCheck.valid) {
+          throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        const cookie = await createOperatorSessionCookie(
+          { subject_id: currentActor.subject_id, email: currentActor.email || "operator@crusader-offence", role: currentActor.role },
+          expectedKey,
+          url.protocol === "https:",
+          { mfa: true, mfa_at: nowSec }
+        );
+        return jsonRes(
+          { ok: true, authenticated: true, mfa_verified: true, step_up_method: "totp_rfc6238", step_up_expires_in_sec: 900 },
+          200,
+          { "Set-Cookie": cookie }
+        );
       }
 
       if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
@@ -196,6 +275,7 @@ export default {
       if (url.pathname === "/api/v1/me" && request.method === "GET") {
         return jsonRes({
           ...actor,
+          totp_configured: Boolean(env?.TOTP_MFA_SECRET && String(env.TOTP_MFA_SECRET).trim().length >= 16),
           login_supported: Boolean(env?.OPERATOR_ACCESS_KEY && env.OPERATOR_ACCESS_KEY.length >= 16),
           suite: {
             soc: "https://crusader-soc.crusader-ciber.workers.dev",
@@ -342,6 +422,73 @@ export default {
           return jsonRes({ error: { code: "NOT_FOUND", message: "Laudo completo não encontrado (scan legado sem snapshot completo no KV)." } }, 404);
         }
         return jsonRes(report);
+      }
+
+      const retestMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/retest$/.exec(url.pathname);
+      if (retestMatch && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const updated = await recordFindingRetest(env, retestMatch[1], body, actor);
+        return jsonRes({ ok: true, report: updated });
+      }
+
+      const tlpMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/tlp$/.exec(url.pathname);
+      if (tlpMatch && (request.method === "PATCH" || request.method === "POST")) {
+        const body = await request.json().catch(() => ({}));
+        const updated = await updateReportTlp(env, tlpMatch[1], body?.tlp);
+        return jsonRes({ ok: true, scan_id: updated.scan_id, tlp: updated.tlp });
+      }
+
+      if (url.pathname === "/api/v1/purple/matrix" && request.method === "GET") {
+        const hist = await listPentestHistory(env);
+        const scans = Array.isArray(hist?.scans) ? hist.scans : [];
+        const redSummary = {
+          scans_total: scans.length,
+          total_findings: scans.reduce((s, r) => s + Number(r.findings_count || 0), 0),
+          critical_findings: scans.reduce((s, r) => s + Number(r.critical_count || 0), 0),
+          high_findings: scans.reduce((s, r) => s + Number(r.high_count || 0), 0),
+          retested_findings: scans.reduce((s, r) => s + Number(r.retested_count || 0), 0),
+          mitigated_findings: scans.reduce((s, r) => s + Number(r.mitigated_count || 0), 0),
+          by_type: scans.reduce((acc, r) => {
+            const k = r.scan_type || "other";
+            acc[k] = (acc[k] || 0) + 1;
+            return acc;
+          }, {}),
+        };
+        let socMatrix = null;
+        let bridgeStatus = "unavailable";
+        if (env?.SOC_SVC && typeof env.SOC_SVC.fetch === "function") {
+          let fwdHeaders = null;
+          if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
+            fwdHeaders = await signPurpleBridgeHeaders(actor, "", env.INTERNAL_BRIDGE_SECRET);
+          } else if (env?.ENV_MODE === "local-demo") {
+            fwdHeaders = { "X-Crusader-Demo-Actor": `grc_officer:${actor.subject_id || "offence-local"}` };
+          }
+          if (fwdHeaders) {
+            try {
+              const socRes = await env.SOC_SVC.fetch(
+                new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/matrix", {
+                  method: "GET",
+                  headers: fwdHeaders,
+                })
+              );
+              if (socRes.ok) {
+                socMatrix = await socRes.json();
+                bridgeStatus = "connected";
+              } else {
+                bridgeStatus = `soc_http_${socRes.status}`;
+              }
+            } catch {
+              bridgeStatus = "bridge_error";
+            }
+          }
+        }
+        return jsonRes({
+          ok: true,
+          generated_at: new Date().toISOString(),
+          bridge_status: bridgeStatus,
+          red_summary: redSummary,
+          blue_matrix: socMatrix,
+        });
       }
 
       if (url.pathname === "/api/v1/promote-grc" && request.method === "POST") {

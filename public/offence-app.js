@@ -142,17 +142,20 @@
           el("user-email").textContent = me.email || "operator@crusader-offence";
           const modeLabel = me.auth_mode === "cf_access_sso"
             ? "Cloudflare Access SSO"
-            : me.auth_mode === "operator_session"
-              ? "Sessão Operador (HttpOnly)"
-              : me.local_mode
-                ? "Servidor Local"
-                : "Modo Demo Local";
+            : me.auth_mode === "operator_totp"
+              ? "Sessão Operador (TOTP 2FA)"
+              : me.auth_mode === "operator_session"
+                ? "Sessão Operador (HttpOnly)"
+                : me.local_mode
+                  ? "Servidor Local"
+                  : "Modo Demo Local";
           el("user-meta").textContent = modeLabel + (me.mfa_verified ? " · MFA ativo" : "");
           const label = me.auth_mode === "demo_local" ? el("offence-actor").selectedOptions[0].textContent : (me.email || "Operador").split("@")[0];
           el("user-label").textContent = label;
           el("user-avatar").textContent = label.slice(0, 2).toUpperCase();
           el("user-logout-link").style.display = me.auth_mode === "cf_access_sso" ? "flex" : "none";
-          el("btn-operator-logout").style.display = me.auth_mode === "operator_session" ? "flex" : "none";
+          el("btn-operator-logout").style.display =
+            me.auth_mode === "operator_session" || me.auth_mode === "operator_totp" ? "flex" : "none";
           if (el("offence-demo-switcher")) {
             el("offence-demo-switcher").style.display = me.auth_mode === "demo_local" ? "flex" : "none";
           }
@@ -191,12 +194,21 @@
         const errBox = el("login-error");
         errBox.style.display = "none";
         try {
-          await api("/api/v1/auth/login", {
+          const totpVal = el("login-totp") ? el("login-totp").value.trim() : "";
+          const loginRes = await api("/api/v1/auth/login", {
             method: "POST",
-            body: JSON.stringify({ email: el("login-email").value.trim(), access_key: el("login-key").value.trim() }),
+            body: JSON.stringify({
+              email: el("login-email").value.trim(),
+              access_key: el("login-key").value.trim(),
+              ...(totpVal ? { totp_code: totpVal } : {}),
+            }),
           });
           el("login-key").value = "";
-          showToast("Sessão Zero Trust autenticada!", "success");
+          if (el("login-totp")) el("login-totp").value = "";
+          showToast(
+            loginRes?.mfa_verified ? "Sessão Red Team autenticada com 2FA (TOTP)!" : "Sessão Zero Trust autenticada!",
+            "success"
+          );
           await loadIdentity();
         } catch (err) {
           errBox.textContent = err.message || "Falha na autenticação";
@@ -236,6 +248,31 @@
         scoreBox.appendChild(span((report.scan_type || "SCAN").toUpperCase(), "badge sev-ai"));
         scoreBox.appendChild(span("SCORE " + report.score + "/100", "badge sev-info"));
         scoreBox.appendChild(span((report.findings || []).length + " ACHADO(S)", "badge sev-" + ((report.findings || []).length ? "high" : "low")));
+        const tlpSel = document.createElement("select");
+        tlpSel.setAttribute("aria-label", "Classificação TLP do Laudo");
+        tlpSel.style.fontSize = "11px";
+        tlpSel.style.padding = "2px 6px";
+        for (const tlpOpt of ["TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:RED"]) {
+          const o = document.createElement("option");
+          o.value = tlpOpt;
+          o.textContent = tlpOpt;
+          if ((report.tlp || "TLP:AMBER") === tlpOpt) o.selected = true;
+          tlpSel.appendChild(o);
+        }
+        tlpSel.addEventListener("change", async () => {
+          if (!report.scan_id) return;
+          try {
+            await api("/api/v1/history/" + encodeURIComponent(report.scan_id) + "/tlp", {
+              method: "PATCH",
+              body: JSON.stringify({ tlp: tlpSel.value }),
+            });
+            report.tlp = tlpSel.value;
+            showToast("Classificação atualizada para " + tlpSel.value, "ok");
+          } catch (err) {
+            showToast("Erro ao salvar TLP: " + err.message, "err");
+          }
+        });
+        scoreBox.appendChild(tlpSel);
         scoreBox.appendChild(span(report.target || "", "muted mono"));
 
         const bars = el("pentest-owasp-bars");
@@ -386,6 +423,15 @@
               const vCls = f.verification_status === "CONFIRMED" ? "sev-low" : f.verification_status === "LIKELY" ? "sev-ai" : "sev-medium";
               head.appendChild(span(f.verification_status + " (" + (f.evidence_score ?? 75) + "%)", "badge " + vCls));
             }
+            const rtMap = {
+              open: { lbl: "ABERTO", cls: "sev-info" },
+              mitigated: { lbl: "MITIGADO", cls: "sev-low" },
+              not_fixed: { lbl: "NÃO CORRIGIDO", cls: "sev-critical" },
+              not_reproducible: { lbl: "NÃO REPROD.", cls: "sev-medium" },
+            };
+            const rtMeta = rtMap[f.retest_status || "open"] || rtMap.open;
+            const rtBadge = span("RETESTE: " + rtMeta.lbl, "badge " + rtMeta.cls);
+            head.appendChild(rtBadge);
             head.appendChild(span(f.owasp, "muted mono"));
             const title = document.createElement("div");
             title.style.fontWeight = "700";
@@ -397,11 +443,13 @@
             const rem = document.createElement("div");
             rem.className = "muted";
             rem.textContent = "Remediação: " + f.remediation;
+            const actionBar = document.createElement("div");
+            actionBar.className = "btn-row";
+            actionBar.style.marginTop = "6px";
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "ghost";
-            btn.style.marginTop = "6px";
-            btn.textContent = "↑ Promover p/ Crusader SOC GRC (Purple Team)";
+            btn.textContent = "↑ Promover p/ Crusader SOC GRC";
             btn.addEventListener("click", async () => {
               btn.disabled = true;
               try {
@@ -423,11 +471,38 @@
                 btn.disabled = false;
               }
             });
+            actionBar.appendChild(btn);
+            if (report.scan_id) {
+              for (const [stKey, stBtnLbl] of [
+                ["mitigated", "✓ Mitigado"],
+                ["not_fixed", "✗ Não Corrigido"],
+                ["not_reproducible", "? Não Reprod."],
+              ]) {
+                const rBtn = document.createElement("button");
+                rBtn.type = "button";
+                rBtn.className = "ghost";
+                rBtn.textContent = stBtnLbl;
+                rBtn.addEventListener("click", async () => {
+                  try {
+                    const res = await api("/api/v1/history/" + encodeURIComponent(report.scan_id) + "/retest", {
+                      method: "POST",
+                      body: JSON.stringify({ finding_id: f.id, status: stKey }),
+                    });
+                    if (res.report) renderReport(res.report);
+                    showToast("Reteste registrado (" + f.id + " → " + stKey + ")", "ok");
+                    loadHistory();
+                  } catch (err) {
+                    showToast("Erro no reteste: " + err.message, "err");
+                  }
+                });
+                actionBar.appendChild(rBtn);
+              }
+            }
             row.appendChild(head);
             row.appendChild(title);
             row.appendChild(ev);
             row.appendChild(rem);
-            row.appendChild(btn);
+            row.appendChild(actionBar);
             list.appendChild(row);
           }
         }
@@ -995,7 +1070,66 @@
         });
       }
 
+      async function loadPurpleMatrix() {
+        const badge = el("purple-bridge-badge");
+        const kpiRow = el("purple-kpi-row");
+        const rowsBox = el("purple-matrix-rows");
+        if (!rowsBox) return;
+        try {
+          const data = await api("/api/v1/purple/matrix");
+          if (badge) {
+            const ok = data.bridge_status === "connected";
+            badge.textContent = ok ? "SOC_SVC: CONECTADO" : "SOC_SVC: " + (data.bridge_status || "OFFLINE");
+            badge.className = "badge " + (ok ? "sev-low" : "sev-medium");
+          }
+          clearNode(kpiRow);
+          const red = data.red_summary || {};
+          const blue = data.blue_matrix?.summary || {};
+          kpiRow.appendChild(span("Red Scans: " + (red.scans_total || 0), "badge sev-ai"));
+          kpiRow.appendChild(span("Achados Mitigados (Reteste): " + (red.mitigated_findings || 0) + "/" + (red.total_findings || 0), "badge sev-low"));
+          if (data.blue_matrix) {
+            kpiRow.appendChild(span("SOC Detecção Live: " + (blue.live_detection_rate_pct ?? 0) + "% (" + (blue.validated_live ?? 0) + "/" + (blue.total_rules ?? 14) + ")", "badge sev-info"));
+            kpiRow.appendChild(span("Gaps Blue: " + (blue.non_detection_gaps ?? 0), "badge sev-high"));
+            kpiRow.appendChild(span("Riscos Promovidos GRC: " + (blue.promoted_red_risks_in_grc ?? 0), "badge sev-medium"));
+          }
+          clearNode(rowsBox);
+          const matrix = data.blue_matrix?.matrix || [];
+          if (!matrix.length) {
+            rowsBox.appendChild(span("Conecte ao Crusader SOC via SOC_SVC para exibir a matriz cruzada ATT&CK / ATLAS.", "muted"));
+            return;
+          }
+          for (const item of matrix) {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            const top = document.createElement("div");
+            top.className = "chip-row";
+            const cls = item.status === "VALIDATED_LIVE" ? "sev-low" : item.status === "SIMULATOR_ONLY" ? "sev-medium" : "sev-critical";
+            const lbl = item.status === "VALIDATED_LIVE" ? "DETECTADO LIVE" : item.status === "SIMULATOR_ONLY" ? "SÓ SIMULADOR" : "GAP / NÃO VALIDADO";
+            top.appendChild(span(lbl, "badge " + cls));
+            top.appendChild(span(item.rule_id + " · " + item.technique_id, "badge sev-info"));
+            top.appendChild(span(item.framework + " · " + item.sensor_family, "badge sev-ai"));
+            const t = document.createElement("strong");
+            t.textContent = item.name;
+            top.appendChild(t);
+            row.appendChild(top);
+            const meta = document.createElement("div");
+            meta.className = "muted mono";
+            meta.style.marginTop = "3px";
+            meta.textContent = "Live: " + item.live_detections + " · Sim: " + item.simulator_detections + " · Casos resolvidos: " + item.cases_resolved + "/" + item.cases_opened + (item.avg_mttd_seconds != null ? " · MTTD " + item.avg_mttd_seconds + "s" : "");
+            row.appendChild(meta);
+            rowsBox.appendChild(row);
+          }
+        } catch (err) {
+          clearNode(rowsBox);
+          rowsBox.appendChild(span("Erro ao carregar Matriz Purple: " + err.message, "muted"));
+        }
+      }
+      if (el("btn-refresh-purple")) {
+        el("btn-refresh-purple").addEventListener("click", loadPurpleMatrix);
+      }
+
       loadIdentity();
       loadHistory();
       loadEngagements();
+      loadPurpleMatrix();
     })();

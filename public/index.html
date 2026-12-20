@@ -102,9 +102,13 @@
             <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4z"/><circle cx="12" cy="12" r="2.5"/></svg>
             <span class="nav-label">5. AI &amp; MCP Auditor</span>
           </button>
-          <button type="button" class="nav-item" data-pane="history" title="6. Histórico &amp; Purple Team">
+          <button type="button" class="nav-item" data-pane="history" title="6. Histórico &amp; Laudos">
             <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span class="nav-label">6. Histórico &amp; Laudos</span>
+          </button>
+          <button type="button" class="nav-item" data-pane="purple" title="7. Matriz Purple Team (Red × Blue ao vivo)">
+            <svg class="nav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+            <span class="nav-label">7. Matriz Purple</span>
           </button>
         </div>
       </div>
@@ -359,6 +363,24 @@
         </section>
       </div>
 
+      <!-- ==================== 7. MATRIZ PURPLE TEAM (RED x BLUE LIVE) ==================== -->
+      <div id="pane-purple" class="view-pane">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Matriz Purple Team · Eficácia Red × Blue (MITRE ATT&amp;CK &amp; ATLAS)</h2>
+            <div class="btn-row">
+              <span id="purple-bridge-badge" class="badge sev-ai">SOC_SVC: --</span>
+              <button id="btn-refresh-purple" class="primary" type="button">↻ Atualizar Matriz</button>
+            </div>
+          </div>
+          <p class="muted" style="margin:0 0 10px 0;">
+            Cruza ao vivo os scans e retestes do <strong>Crusader Offence</strong> com as detecções reais do <strong>Crusader SOC</strong> (Wazuh + Sigma 01–14 + MITRE ATLAS) via Service Binding assinado.
+          </p>
+          <div id="purple-kpi-row" class="chip-row" style="margin-bottom:10px;"></div>
+          <div id="purple-matrix-rows" class="list"></div>
+        </section>
+      </div>
+
       <!-- ==================== LAUDO UNIFICADO EVIDENCE-FIRST (SEMPRE ACESSÍVEL) ==================== -->
       <section id="sec-report" class="panel">
         <div class="panel-head">
@@ -405,10 +427,11 @@
         <h2>🔐 Crusader Offence · Acesso Zero Trust</h2>
         <span class="badge sev-critical">PRODUÇÃO</span>
       </div>
-      <p class="muted" style="font-size:12.5px;margin-bottom:12px;">Ambiente blindado em modo <code>production</code>. Informe seu e-mail e a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) para abrir uma sessão criptografada <code>HttpOnly</code>.</p>
+      <p class="muted" style="font-size:12.5px;margin-bottom:12px;">Ambiente blindado em modo <code>production</code>. Informe seu e-mail, a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) e, opcionalmente, seu código <strong>2FA (TOTP)</strong>.</p>
       <div style="display:flex;flex-direction:column;gap:10px;">
         <input id="login-email" class="input" type="email" placeholder="operador@suaempresa.com" autocomplete="username" required />
         <input id="login-key" class="input mono" type="password" placeholder="Cole sua OPERATOR_ACCESS_KEY" autocomplete="current-password" required />
+        <input id="login-totp" class="input mono" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="Código 2FA TOTP (6 dígitos — opcional)" autocomplete="one-time-code" />
         <div id="login-error" style="display:none;color:#fda4af;font-size:12px;"></div>
         <button id="btn-login-submit" class="primary" type="submit">Autenticar Sessão Red Team</button>
       </div>

@@ -185,13 +185,20 @@ export async function verifyCfAccessJwt(token, env) {
   }
 }
 
-export async function createOperatorSessionCookie(actor, secret, isHttps = true) {
+export async function createOperatorSessionCookie(
+  actor,
+  secret,
+  isHttps = true,
+  { mfa = false, mfa_at = null } = {}
+) {
   const now = Math.floor(Date.now() / 1000);
+  const mfaVerified = Boolean(mfa);
   const payload = {
     sub: actor.subject_id || "operator",
     email: actor.email || "operator@crusader-offence.local",
     role: "red_team_lead",
-    mfa: false,
+    mfa: mfaVerified,
+    mfa_at: mfaVerified ? (typeof mfa_at === "number" ? mfa_at : now) : null,
     iat: now,
     exp: now + SESSION_TTL_SEC,
   };
@@ -248,13 +255,18 @@ export async function verifyOperatorSession(request, env) {
     const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(encoded)));
     const now = Math.floor(Date.now() / 1000);
     if (!payload?.exp || payload.exp < now) return null;
+    const mfaAge =
+      payload.mfa === true && typeof payload.mfa_at === "number" ? now - payload.mfa_at : Infinity;
+    const mfaOk = mfaAge >= -5 && mfaAge <= 900;
     return {
       authenticated: true,
-      auth_mode: "operator_session",
+      auth_mode: mfaOk ? "operator_totp" : "operator_session",
       email: String(payload.email || "operator@crusader-offence"),
       subject_id: String(payload.sub || "operator"),
       role: "red_team_lead",
-      mfa_verified: false,
+      mfa_verified: mfaOk,
+      step_up_method: mfaOk ? "totp_rfc6238" : null,
+      step_up_expires_in_sec: mfaOk ? Math.max(0, 900 - Math.max(0, mfaAge)) : null,
       logout_url: "/api/v1/auth/logout",
     };
   } catch {
