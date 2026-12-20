@@ -22,6 +22,7 @@ function makeProdEnv() {
     ENV_MODE: "production",
     TI_KV: makeMemKv(),
     OPERATOR_ACCESS_KEY: "test-operator-secret-key-32-bytes-minimum",
+    SESSION_SIGNING_SECRET: "test-session-signing-secret-32-bytes-min!",
     AGENT_IMPORT_TOKEN: "test-agent-import-only-token-32-bytes-min",
     PROBE_HMAC_SECRET: "test-probe-hmac-secret-32-bytes-minimum",
     INTERNAL_BRIDGE_SECRET: "test-bridge-hmac-secret-32-bytes-minimum",

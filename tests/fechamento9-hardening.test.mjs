@@ -86,7 +86,8 @@ test("Fechamento 9/10 Offence: B1 MFA forgery blocked, R1 Step-Up enforcement, P
   assert.equal(loginNoMfa.status, 200);
   const cookieNoMfa = (loginNoMfa.headers.get("Set-Cookie") || "").split(";")[0];
 
-  const createEng = await worker.fetch(
+  // Creating Engagement without Step-Up MUST fail (403 STEP_UP_REQUIRED)
+  const createEngNoMfa = await worker.fetch(
     new Request("https://offence.example/api/v1/engagements", {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookieNoMfa },
@@ -94,8 +95,15 @@ test("Fechamento 9/10 Offence: B1 MFA forgery blocked, R1 Step-Up enforcement, P
     }),
     env
   );
-  assert.equal(createEng.status, 201);
-  const engId = (await createEng.json()).engagement.engagement_id;
+  assert.equal(createEngNoMfa.status, 403);
+
+  // Create engagement with TOTP-verified session (or directly via RoE store for kill-switch tests)
+  const createdEng = await createEngagement(
+    env,
+    { name: "Test RoE", authorized_by: "CISO", allowed_cidrs: ["192.168.15.0/24"], duration_hours: 4 },
+    { email: "red@crusader.test", subject_id: "red-op" }
+  );
+  const engId = createdEng.engagement_id;
 
   // Activating Kill Switch works immediately even without Step-Up
   const ksActivate = await worker.fetch(

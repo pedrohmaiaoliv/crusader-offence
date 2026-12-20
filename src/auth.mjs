@@ -9,6 +9,8 @@
  * 5. Local-only demo mode (ONLY when ENV_MODE === "local-demo" AND explicitly allowed)
  */
 
+import { AppError, ERROR_CODES } from "./lib.mjs";
+
 const SESSION_COOKIE_NAME = "crusader_offence_sess";
 const SESSION_TTL_SEC = 12 * 3600; // 12 hours
 const MAX_CLOCK_SKEW_SEC = 90;
@@ -192,11 +194,17 @@ function resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified = false) {
     return `off.sess.std.v2|${secretOrEnv}`;
   }
   const env = secretOrEnv || {};
-  const baseSecret =
-    (typeof env.SESSION_SIGNING_SECRET === "string" && env.SESSION_SIGNING_SECRET.length >= 16 && env.SESSION_SIGNING_SECRET) ||
-    (typeof env.INTERNAL_BRIDGE_SECRET === "string" && env.INTERNAL_BRIDGE_SECRET.length >= 16 && env.INTERNAL_BRIDGE_SECRET) ||
-    (typeof env.OWNERSHIP_HMAC_SECRET === "string" && env.OWNERSHIP_HMAC_SECRET.length >= 16 && env.OWNERSHIP_HMAC_SECRET) ||
-    (typeof env.OPERATOR_ACCESS_KEY === "string" && env.OPERATOR_ACCESS_KEY.length >= 16 ? `legacy-op:${env.OPERATOR_ACCESS_KEY}` : null);
+  const isProd = String(env.ENV_MODE || "").toLowerCase() === "production";
+  const dedicatedSessionSecret =
+    typeof env.SESSION_SIGNING_SECRET === "string" && env.SESSION_SIGNING_SECRET.length >= 16
+      ? env.SESSION_SIGNING_SECRET
+      : null;
+  // In production, fail closed without dedicated SESSION_SIGNING_SECRET (never fall back to INTERNAL_BRIDGE_SECRET!)
+  const baseSecret = isProd
+    ? dedicatedSessionSecret
+    : dedicatedSessionSecret ||
+      (typeof env.OWNERSHIP_HMAC_SECRET === "string" && env.OWNERSHIP_HMAC_SECRET.length >= 16 && env.OWNERSHIP_HMAC_SECRET) ||
+      (typeof env.OPERATOR_ACCESS_KEY === "string" && env.OPERATOR_ACCESS_KEY.length >= 16 ? `legacy-op:${env.OPERATOR_ACCESS_KEY}` : null);
   if (!baseSecret) return null;
   if (mfaVerified) {
     const totpSecret = typeof env.TOTP_MFA_SECRET === "string" ? env.TOTP_MFA_SECRET.trim() : "";
@@ -216,10 +224,11 @@ export async function createOperatorSessionCookie(
   const mfaVerified = Boolean(mfa);
   const signingKey = resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified);
   if (!signingKey) {
-    throw new Error(
+    throw new AppError(
+      ERROR_CODES.UNAUTHENTICATED,
       mfaVerified
         ? "Cannot sign MFA cookie without SESSION_SIGNING_SECRET and TOTP_MFA_SECRET"
-        : "Session signing secret not configured"
+        : "Dedicated SESSION_SIGNING_SECRET is required in production"
     );
   }
   const payload = {
@@ -254,26 +263,27 @@ export function clearOperatorSessionCookie(isHttps = true) {
 
 export async function verifyOperatorSession(request, env) {
   const secret = env?.OPERATOR_ACCESS_KEY;
-  if (!secret || secret.length < 16) return null;
 
-  // 1. Check Authorization: Bearer <OPERATOR_ACCESS_KEY>
-  const authHdr = request.headers.get("Authorization") || "";
-  if (authHdr.startsWith("Bearer ")) {
-    const token = authHdr.slice(7).trim();
-    if (token && (await timingSafeEqualStr(token, secret))) {
-      return {
-        authenticated: true,
-        auth_mode: "operator_api_key",
-        email: "operator@crusader-offence",
-        subject_id: "operator-api",
-        role: "red_team_lead",
-        mfa_verified: false,
-        logout_url: null,
-      };
+  // 1. Check Authorization: Bearer <OPERATOR_ACCESS_KEY> (only when OPERATOR_ACCESS_KEY is configured)
+  if (secret && secret.length >= 16) {
+    const authHdr = request.headers.get("Authorization") || "";
+    if (authHdr.startsWith("Bearer ")) {
+      const token = authHdr.slice(7).trim();
+      if (token && (await timingSafeEqualStr(token, secret))) {
+        return {
+          authenticated: true,
+          auth_mode: "operator_api_key",
+          email: "operator@crusader-offence",
+          subject_id: "operator-api",
+          role: "red_team_lead",
+          mfa_verified: false,
+          logout_url: null,
+        };
+      }
     }
   }
 
-  // 2. Check signed HttpOnly cookie (factor-separated signing keys: MFA cookies require TOTP_MFA_SECRET!)
+  // 2. Check signed HttpOnly cookie (independent of OPERATOR_ACCESS_KEY so CF Access Step-Up TOTP also works!)
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw || !raw.includes(".")) return null;
@@ -319,7 +329,11 @@ export async function resolveActor(request, env) {
     if (cfActor) {
       if (!cfActor.mfa_verified) {
         const opStepUp = await verifyOperatorSession(request, env);
-        if (opStepUp?.mfa_verified) {
+        const sameIdentity =
+          opStepUp &&
+          (opStepUp.subject_id === cfActor.subject_id ||
+            (opStepUp.email && cfActor.email && opStepUp.email.toLowerCase() === cfActor.email.toLowerCase()));
+        if (opStepUp?.mfa_verified && sameIdentity) {
           return {
             ...cfActor,
             mfa_verified: true,

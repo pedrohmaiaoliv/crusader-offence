@@ -29,6 +29,7 @@ test("Onda 5 Offence: Native TOTP Step-Up MFA, Retest + TLP lifecycle (with PII 
   const env = {
     ENV_MODE: "production",
     OPERATOR_ACCESS_KEY: opKey,
+    SESSION_SIGNING_SECRET: "test-offence-sess-secret-32-bytes!",
     TOTP_MFA_SECRET: totpSecret,
     INTERNAL_BRIDGE_SECRET: bridgeSecret,
     TI_KV: createMemoryKv(),

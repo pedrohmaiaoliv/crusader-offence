@@ -45,13 +45,31 @@ async function readBoundedResponse(res, maxBytes = 65536) {
 
 function resolveExplicitHitl(obj) {
   if (!obj || typeof obj !== "object") return null;
-  const keys = ["require_approval", "hitl", "human_in_the_loop", "confirm_before_exec", "approval_required", "read_only"];
-  let sawFalse = false;
-  for (const k of keys) {
-    if (obj[k] === true) return true;
-    if (obj[k] === false) sawFalse = true;
+  // Explicit approval controls take precedence over read_only when explicitly set to false
+  const approvalKeys = ["require_approval", "hitl", "human_in_the_loop", "confirm_before_exec", "approval_required"];
+  for (const k of approvalKeys) {
+    if (obj[k] === false) return false;
   }
-  return sawFalse ? false : null;
+  for (const k of approvalKeys) {
+    if (obj[k] === true) return true;
+  }
+  if (obj.read_only === true) return true;
+  if (obj.read_only === false) return false;
+  return null;
+}
+
+function isInsecurePlainHttpTransport(candidate) {
+  const s = String(candidate || "").trim();
+  if (/0\.0\.0\.0:\d{2,5}/.test(s)) return true;
+  if (!/^http:\/\//i.test(s)) return false;
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    // Strictly allow plain http:// ONLY on exact loopback hosts (blocks http://localhost.evil.com!)
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+  } catch {
+    return true;
+  }
 }
 
 function extractNpxPackageToken(cmd, args) {
@@ -60,6 +78,12 @@ function extractNpxPackageToken(cmd, args) {
     const a = String(args[i] || "").trim();
     if (!a) continue;
     if (a === "--") break; // everything after -- is passed to the invoked tool, not npx/uvx package spec
+    const eqMatch = /^(?:-p|--package|--from)=(.+)$/.exec(a);
+    if (eqMatch) {
+      const pkg = eqMatch[1].trim();
+      if (pkg && !pkg.startsWith("-")) return pkg;
+      continue;
+    }
     if (flagsWithValue.has(a)) {
       if (a === "-p" || a === "--package" || a === "--from") {
         const pkg = String(args[i + 1] || "").trim();
@@ -222,9 +246,7 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
       const transportCandidates = [srv.transport, srv.url, srv.endpoint, srv.baseUrl, srv.base_url]
         .filter((v) => typeof v === "string" && v.trim().length > 0)
         .map((v) => v.trim());
-      const badCandidate = transportCandidates.find(
-        (c) => /^http:\/\/(?!127\.0\.0\.1|localhost|\[::1\])/i.test(c) || /0\.0\.0\.0:\d{2,5}/.test(c)
-      );
+      const badCandidate = transportCandidates.find((c) => isInsecurePlainHttpTransport(c));
       if (badCandidate || srv.tls === false || srv.verify_ssl === false) {
         insecureTransports.push(`${srvName}: ${badCandidate || "tls=false"}`);
       }

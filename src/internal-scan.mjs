@@ -1,4 +1,4 @@
-import { assertEngagementAllowsTarget, getEngagement } from "./engagements.mjs";
+import { assertEngagementAllowsTarget, assertNoActiveKillSwitchForTarget, getEngagement } from "./engagements.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 
 export const PORT_SERVICE_NAMES = {
@@ -106,7 +106,7 @@ const BANNER_CVE_SIGNATURES = [
     cvss: 10.0,
     severity: "critical",
     cisa_kev: true,
-    re: /Redis(?:\s+key-value\s+store)?\s+(?:5\.|6\.[0-2]\.|7\.0\.0)\b/i,
+    re: /Redis(?:\s+key-value\s+store)?\s+(?:5(?:\.\d+)*|6\.[0-2](?:\.\d+)*|7\.0\.0)\b/i,
     title: "Redis Lua Sandbox Escape — CVSS 10.0 RCE (CISA KEV em pacotes Debian/Ubuntu)",
     remediation: "Atualize o Redis e desabilite exposição externa + ative ACL/requirepass.",
   },
@@ -768,6 +768,8 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
     if (engagementContext.intensity_profile === "safe_passive") {
       effectiveProfile = "fast";
     }
+  } else {
+    await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target });
   }
   const job = {
     job_id: randomId("job"),
@@ -808,6 +810,14 @@ export async function claimNextProbeJob(env, probeId) {
     const candidate = list[i];
     if (candidate.status !== "queued") continue;
     if (candidate.probe_id !== "any" && candidate.probe_id !== probeId) continue;
+
+    // Mitigate PROBE_JOBS_KEY RMW races: re-read authoritative per-job KV record before claiming
+    const freshJob = await env.TI_KV.get(`offence:job:${candidate.job_id}`, "json").catch(() => null);
+    if (freshJob && freshJob.status !== "queued") {
+      list[i] = freshJob;
+      listChanged = true;
+      continue;
+    }
 
     // Re-check Engagement Kill Switch & window right before dispatching to the Red Probe
     if (candidate.engagement_id) {
@@ -871,6 +881,35 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
       score: report.score,
       findings_count: report.findings.length,
     },
+  };
+  cacheJobInMemory(updated);
+  await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });
+  const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
+  if (Array.isArray(prev)) {
+    const nextList = prev.map((j) => (j.job_id === cleanId ? updated : j));
+    await env.TI_KV.put(PROBE_JOBS_KEY, JSON.stringify(nextList));
+  }
+  return updated;
+}
+
+export async function failProbeJob(env, jobId, reason, expectedProbeId = null) {
+  if (!env?.TI_KV) return null;
+  const cleanId = String(jobId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  if (!existing) {
+    throw new AppError(ERROR_CODES.NOT_FOUND, "Job de Red Probe não encontrado");
+  }
+  if (existing.status !== "running" && existing.status !== "queued") {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, `Transição inválida: job está em estado '${existing.status}'`);
+  }
+  if (expectedProbeId && existing.probe_id && existing.probe_id !== "any" && existing.probe_id !== expectedProbeId) {
+    throw new AppError(ERROR_CODES.FORBIDDEN, "Ownership inválido: este job pertence a outro Red Probe");
+  }
+  const updated = {
+    ...existing,
+    status: "failed",
+    completed_at: new Date().toISOString(),
+    error_reason: String(reason || "Probe execution failed").slice(0, 240),
   };
   cacheJobInMemory(updated);
   await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });

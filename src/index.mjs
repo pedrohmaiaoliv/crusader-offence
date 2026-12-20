@@ -12,6 +12,7 @@ import {
 import { runAiConfigAudit, runAiEndpointAudit } from "./ai-audit.mjs";
 import {
   assertEngagementAllowsTarget,
+  assertNoActiveKillSwitchForTarget,
   createEngagement,
   deleteEngagement,
   listEngagements,
@@ -22,6 +23,7 @@ import {
   claimNextProbeJob,
   completeProbeJob,
   enqueueProbeJob,
+  failProbeJob,
   getProbeJob,
   listProbes,
   registerProbeHeartbeat,
@@ -63,7 +65,7 @@ function getClientIp(request) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const traceId = randomId("off");
 
@@ -232,6 +234,10 @@ export default {
 
         if (isProbeResult) {
           const body = rawBody ? JSON.parse(rawBody) : {};
+          if (body?.status === "failed") {
+            const failedJob = await failProbeJob(env, jobResM[1], body?.error || body?.reason, probeActor.probe_id);
+            return jsonRes({ ok: true, job: failedJob });
+          }
           const report = runInternalImport(body, { authCtx: probeActor });
           // Validate job state & ownership first, then persist report BEFORE marking job completed
           const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id, () =>
@@ -296,16 +302,6 @@ export default {
         return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de requisições por minuto excedido" } }, 429);
       }
 
-      if (url.pathname === "/api/v1/engagements" && request.method === "GET") {
-        return jsonRes(await listEngagements(env));
-      }
-
-      if (url.pathname === "/api/v1/engagements" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const created = await createEngagement(env, body, actor);
-        return jsonRes({ ok: true, engagement: created }, 201);
-      }
-
       const requireStepUpIfConfigured = (actionLabel) => {
         const totpConfigured = Boolean(env?.TOTP_MFA_SECRET && String(env.TOTP_MFA_SECRET).trim().length >= 16);
         if (totpConfigured && !actor.mfa_verified) {
@@ -316,11 +312,59 @@ export default {
         }
       };
 
+      const pushOffenceSummaryToSoc = async () => {
+        if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") return;
+        if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) return;
+        try {
+          const hist = await listPentestHistory(env);
+          const list = Array.isArray(hist?.scans) ? hist.scans : [];
+          if (!list.length) return;
+          const validScores = list.map((s) => Number(s?.score)).filter((n) => Number.isFinite(n));
+          const avgScore = validScores.length
+            ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
+            : null;
+          const latest = list[0];
+          const payloadText = JSON.stringify({
+            scans_count: list.length,
+            avg_score: avgScore,
+            latest_score: Number.isFinite(Number(latest?.score)) ? Number(latest.score) : null,
+            latest_grade: latest?.grade || null,
+            latest_target: latest?.target || null,
+            open_critical_findings: list.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
+            open_high_findings: list.reduce((a, s) => a + Number(s?.high_count || 0), 0),
+          });
+          const fwdHeaders = await signPurpleBridgeHeaders(actor, payloadText, env.INTERNAL_BRIDGE_SECRET, {
+            method: "POST",
+            pathname: "/api/v2/purple/sync-summary",
+          });
+          await env.SOC_SVC.fetch(
+            new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/sync-summary", {
+              method: "POST",
+              headers: fwdHeaders,
+              body: payloadText,
+            })
+          );
+        } catch {
+          // Best-effort telemetry sync to SOC Board
+        }
+      };
+
+      if (url.pathname === "/api/v1/engagements" && request.method === "GET") {
+        return jsonRes(await listEngagements(env));
+      }
+
+      if (url.pathname === "/api/v1/engagements" && request.method === "POST") {
+        requireStepUpIfConfigured("criar Engagement RoE");
+        const body = await request.json().catch(() => ({}));
+        const created = await createEngagement(env, body, actor);
+        return jsonRes({ ok: true, engagement: created }, 201);
+      }
+
       const engKillM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)\/kill-switch$/.exec(url.pathname);
       if (engKillM && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
-        // Activating Kill Switch is always immediate (emergency stop); deactivating requires Step-Up 2FA!
-        if (body?.active === false) {
+        // Activating Kill Switch (truthy active) is always immediate; ANY deactivation (!Boolean(body?.active)) requires Step-Up 2FA!
+        if (!Boolean(body?.active)) {
           requireStepUpIfConfigured("desativar Kill Switch de Engagement");
         }
         const res = await toggleEngagementKillSwitch(env, engKillM[1], body, actor);
@@ -348,12 +392,14 @@ export default {
       if (url.pathname === "/api/v1/dast" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = await runDastScan(null, env, body, { authCtx: actor, traceId });
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
         return jsonRes(report);
       }
 
       if (url.pathname === "/api/v1/sast" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = await runSastScan(null, env, body, { authCtx: actor, traceId });
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
         return jsonRes(report);
       }
 
@@ -366,10 +412,13 @@ export default {
             kind: "domain",
             target: reconTarget,
           });
+        } else if (reconTarget) {
+          await assertNoActiveKillSwitchForTarget(env, { kind: "domain", target: reconTarget });
         }
         const report = await runExternalRecon(env, body, { authCtx: actor });
         if (engagementContext) report.engagement_context = engagementContext;
         await saveScanHistory(env, report);
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
         return jsonRes(report);
       }
 
@@ -384,6 +433,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = runAiConfigAudit(body, { authCtx: actor });
         await saveScanHistory(env, report);
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
         return jsonRes(report);
       }
 
@@ -391,6 +441,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = await runAiEndpointAudit(env, body, { authCtx: actor });
         await saveScanHistory(env, report);
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
         return jsonRes(report);
       }
 
@@ -505,22 +556,38 @@ export default {
               addRedTech(t, isOpen, rep.scan_id);
             }
           }
+          const hasOpenFinding = (rep.findings || []).some((f) => (f?.retest_status || "open") !== "mitigated");
           for (const ch of rep.attack_chains || []) {
             const hits = String(ch?.mitre || "").match(TECH_RE) || [];
             for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
-              addRedTech(t, true, rep.scan_id);
+              addRedTech(t, hasOpenFinding, rep.scan_id);
             }
           }
         }
 
+        // Canonical matching: NEVER split MITRE ATLAS ("AML.T0051") on "." (which falsely collapses all ATLAS IDs into "AML"!)
+        const isAtlasTech = (id) => /^AML\.T\d{4}/i.test(id);
+        const attackBase = (id) => {
+          const up = String(id || "").toUpperCase();
+          if (isAtlasTech(up)) return up; // Exact ATLAS technique match only (AML.T0051 !== AML.T0048)
+          return up.split(".")[0]; // ATT&CK parent family (T1078.004 -> T1078)
+        };
+        const matchedRedTechniques = new Set();
+
         const matchRedStatsForTechnique = (blueTechId) => {
           const bt = String(blueTechId || "").toUpperCase();
-          const base = bt.split(".")[0];
+          const btAtlas = isAtlasTech(bt);
+          const btBase = attackBase(bt);
           let total = 0;
           let open = 0;
           let mitigated = 0;
           for (const [rt, st] of redTechStats.entries()) {
-            if (rt === bt || rt.split(".")[0] === base) {
+            const rtAtlas = isAtlasTech(rt);
+            const isMatch = btAtlas || rtAtlas
+              ? rt === bt // ATLAS MUST match exact technique ID!
+              : rt === bt || attackBase(rt) === btBase;
+            if (isMatch) {
+              matchedRedTechniques.add(rt);
               total += st.total;
               open += st.open;
               mitigated += st.mitigated;
@@ -592,6 +659,23 @@ export default {
           });
         }
 
+        // Surface open Red techniques that have NO Blue Sigma rule at all (e.g. T1610, T1021.001/.002, T1486, T1552.001)
+        for (const [rt, st] of redTechStats.entries()) {
+          if (st.open > 0 && !matchedRedTechniques.has(rt)) {
+            exposedAndBlind.push({
+              rule_id: null,
+              technique_id: rt,
+              framework: isAtlasTech(rt) ? "MITRE ATLAS" : "MITRE ATT&CK",
+              name: `Exposição Red sem regra Sigma mapeada (${rt})`,
+              status: "UNCOVERED_BY_SIGMA",
+              red_open_exposures: st.open,
+              blue_live_detections: 0,
+            });
+          }
+        }
+
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+
         return jsonRes({
           ok: true,
           generated_at: new Date().toISOString(),
@@ -610,6 +694,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/promote-grc" && request.method === "POST") {
+        requireStepUpIfConfigured("promover risco ofensivo para o GRC do SOC");
         const body = await request.json().catch(() => ({}));
         if (!body?.title && !body?.id) {
           throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Payload inválido: informe 'title' ou 'id' do achado");
@@ -618,8 +703,10 @@ export default {
           throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "SOC_SVC Service Binding indisponível");
         }
         const techBlob = `${body.owasp || ""} ${body.title || ""} ${body.evidence || ""}`;
-        const inferredAtlas = /\b(AML\.T\d{4})\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
-        const inferredMitre = /\b(T\d{4}(?:\.\d{3})?)\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
+        const inferredAtlas = /\b(AML\.T\d{4}(?:\.\d{3})?)\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
+        // Strip ATLAS tokens BEFORE extracting ATT&CK IDs so "AML.T0048" NEVER pollutes linked_mitre_id with "T0048"!
+        const attackOnlyBlob = techBlob.replace(/\bAML\.T\d{4}(?:\.\d{3})?\b/gi, " ");
+        const inferredMitre = /\b(T\d{4}(?:\.\d{3})?)\b/i.exec(attackOnlyBlob)?.[1]?.toUpperCase() || null;
         const enrichedBody = {
           ...body,
           linked_atlas_id: body.linked_atlas_id || inferredAtlas,

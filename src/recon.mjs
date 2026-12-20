@@ -1,4 +1,5 @@
 import { AppError, ERROR_CODES, randomId, redactPii } from "./lib.mjs";
+import { getDomainOwnershipStatus } from "./ownership.mjs";
 import { validatePublicTargetUrl } from "./pentest.mjs";
 
 const TAKEOVER_FINGERPRINTS = [
@@ -23,13 +24,14 @@ function scoreFindings(findings) {
   return { score: bounded, grade };
 }
 
-async function fetchJsonTimeout(fetchImpl, url, headers = {}, timeoutMs = 4500) {
+async function fetchJsonTimeout(fetchImpl, url, headers = {}, timeoutMs = 4500, maxBytes = 512 * 1024) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchImpl(url, { headers, signal: controller.signal });
     if (!res.ok) return null;
-    return await res.json();
+    const raw = await readBoundedTextStream(res, maxBytes);
+    return JSON.parse(raw);
   } catch {
     return null;
   } finally {
@@ -105,6 +107,17 @@ export async function runExternalRecon(env, body, opts = {}) {
   if (!/^https?:\/\//i.test(rawTarget)) rawTarget = `https://${rawTarget}`;
   const parsed = validatePublicTargetUrl(rawTarget);
   const domain = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (String(env?.REQUIRE_DNS_TXT_OWNERSHIP || "false").toLowerCase() === "true") {
+    const ownership = await getDomainOwnershipStatus(env, domain).catch(() => null);
+    if (!ownership || !ownership.verified) {
+      throw new AppError(
+        ERROR_CODES.FORBIDDEN,
+        ownership
+          ? `Posse do domínio '${ownership.hostname}' não verificada via DNS TXT. Adicione '${ownership.expected_txt_record}' e valide antes do Recon.`
+          : `Posse do alvo '${domain}' não pôde ser verificada via DNS TXT (REQUIRE_DNS_TXT_OWNERSHIP=true falha fechado).`
+      );
+    }
+  }
   const MULTI_PART_TLDS = /\.(?:com|gov|org|net|edu|mil|leg|jus|mp)\.(?:br|au|mx|ar|jp|nz|za)$|\.(?:co|org|gov|ac)\.(?:uk|jp|nz|za)$|\.workers\.dev$/i;
   const parts = domain.split(".");
   const rootDomain = MULTI_PART_TLDS.test(domain)
@@ -485,7 +498,34 @@ export function runJwtAudit(body, opts = {}) {
     }
   }
 
-  const sensitiveKeys = Object.keys(payload).filter((k) => /pass|secret|cpf|ssn|credit|card|private_key|api_key/i.test(k));
+  const SENSITIVE_JWT_KEY_RE = /pass|secret|cpf|ssn|credit|card|private_key|api_key|token|auth/i;
+  const sensitiveKeys = [];
+  function sanitizeJwtValue(val, keyPath = "", depth = 0) {
+    if (depth > 6) return "[TRUNCATED_DEPTH]";
+    if (Array.isArray(val)) {
+      return val.slice(0, 50).map((item, idx) => sanitizeJwtValue(item, `${keyPath}[${idx}]`, depth + 1));
+    }
+    if (val && typeof val === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        const path = keyPath ? `${keyPath}.${k}` : k;
+        if (SENSITIVE_JWT_KEY_RE.test(k)) {
+          sensitiveKeys.push(path);
+          out[k] = "[REDACTED_SENSITIVE_CLAIM]";
+        } else {
+          out[k] = sanitizeJwtValue(v, path, depth + 1);
+        }
+      }
+      return out;
+    }
+    if (typeof val === "string") {
+      return redactPii(val).masked;
+    }
+    return val;
+  }
+
+  const sanitizedPayload = sanitizeJwtValue(payload);
+
   if (sensitiveKeys.length > 0) {
     findings.push({
       id: "JWT-SENSITIVE-CLAIMS",
@@ -497,17 +537,6 @@ export function runJwtAudit(body, opts = {}) {
       verification_status: "CONFIRMED",
       evidence_score: 95,
     });
-  }
-
-  const sanitizedPayload = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (sensitiveKeys.includes(k)) {
-      sanitizedPayload[k] = "[REDACTED_SENSITIVE_CLAIM]";
-    } else if (typeof v === "string") {
-      sanitizedPayload[k] = redactPii(v).masked;
-    } else {
-      sanitizedPayload[k] = v;
-    }
   }
 
   const { score, grade } = scoreFindings(findings);

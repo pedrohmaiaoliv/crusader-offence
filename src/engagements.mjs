@@ -436,3 +436,44 @@ export async function assertEngagementAllowsTarget(env, engagementId, { kind, ta
     verified_at: new Date(nowMs).toISOString(),
   };
 }
+
+/**
+ * Ensures omitting engagement_id can NEVER bypass an active Kill Switch on a matching target scope.
+ */
+export async function assertNoActiveKillSwitchForTarget(env, { kind, target }) {
+  const list = await readStore(env);
+  if (!Array.isArray(list) || list.length === 0) return;
+  for (const eng of list) {
+    if (!eng?.kill_switch_active) continue;
+    if (kind === "cidr") {
+      const reqBounds = parseIpv4TargetBounds(target, { minPrefix: 24, minIpv6Prefix: 128 });
+      if (!reqBounds) continue;
+      const hit = (eng.allowed_cidrs || []).some((c) => {
+        const b = parseIpv4TargetBounds(c, { minPrefix: 16, minIpv6Prefix: 48 });
+        return Boolean(b && b.family === reqBounds.family && reqBounds.start <= b.end && reqBounds.end >= b.start);
+      });
+      if (hit) {
+        throw new AppError(
+          ERROR_CODES.FORBIDDEN,
+          `KILL_SWITCH_ACTIVE: O alvo '${target}' pertence ao escopo bloqueado pelo Kill Switch do Engagement '${eng.name}' (${eng.kill_switch_reason || "parada de emergência"}).`
+        );
+      }
+    } else if (kind === "domain") {
+      let host = String(target || "").trim().toLowerCase();
+      if (/^https?:\/\//.test(host)) {
+        try {
+          host = new URL(host).hostname.toLowerCase();
+        } catch {
+          // leave as-is
+        }
+      }
+      const hit = (eng.allowed_domains || []).some((rule) => domainMatchesRule(host, rule));
+      if (hit) {
+        throw new AppError(
+          ERROR_CODES.FORBIDDEN,
+          `KILL_SWITCH_ACTIVE: O domínio '${host}' pertence ao escopo bloqueado pelo Kill Switch do Engagement '${eng.name}' (${eng.kill_switch_reason || "parada de emergência"}).`
+        );
+      }
+    }
+  }
+}

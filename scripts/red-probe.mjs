@@ -66,7 +66,16 @@ function isSafeRemoteLanTarget(target) {
   const isV4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)[0-9./-]+$/.test(s);
   const isV6Ula = /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+(?:\/128)?$/i.test(s);
   if (!isV4 && !isV6Ula) return false;
-  if (ALLOWED_PREFIXES.length > 0 && !ALLOWED_PREFIXES.some((p) => s.startsWith(p))) return false;
+  if (ALLOWED_PREFIXES.length > 0) {
+    const allowed = ALLOWED_PREFIXES.some((rawP) => {
+      const p = rawP.trim();
+      if (!p) return false;
+      // Ensure dot/colon boundary so "10.1" never loosely matches "10.10.0.1"
+      if (p.endsWith(".") || p.endsWith(":")) return s.startsWith(p);
+      return s === p || s.startsWith(`${p}.`) || s.startsWith(`${p}/`) || s.startsWith(`${p}:`);
+    });
+    if (!allowed) return false;
+  }
   return true;
 }
 
@@ -101,7 +110,8 @@ async function maybeHeartbeat(force = false) {
 
 async function pollOnce() {
   await maybeHeartbeat(false);
-  const pollRes = await signedFetch("GET", "/api/v1/probes/poll", null, `?probe_id=${encodeURIComponent(PROBE_ID)}`);
+  // Use signed POST (with v2 nonce + body hash) instead of mutating queue state over HTTP GET
+  const pollRes = await signedFetch("POST", "/api/v1/probes/poll", { probe_id: PROBE_ID });
   if (!pollRes.ok) {
     if (pollRes.status === 401 || pollRes.status === 403) {
       throw new Error(`Autenticação HMAC rejeitada pelo servidor (HTTP ${pollRes.status})`);
@@ -112,12 +122,29 @@ async function pollOnce() {
   if (!job) return;
 
   if (!isSafeRemoteLanTarget(job.target)) {
-    console.warn(`[PROBE ${PROBE_ID}] Job ${job.job_id} REJEITADO localmente: alvo '${job.target}' fora da política RFC1918/allowlist.`);
+    const reason = `Alvo '${job.target}' rejeitado localmente pela política RFC1918/allowlist do Red Probe`;
+    console.warn(`[PROBE ${PROBE_ID}] Job ${job.job_id} REJEITADO localmente: ${reason}`);
+    await signedFetch("POST", `/api/v1/probes/jobs/${encodeURIComponent(job.job_id)}/result`, {
+      probe_id: PROBE_ID,
+      status: "failed",
+      error: reason,
+    }).catch(() => {});
     return;
   }
 
   console.log(`[PROBE ${PROBE_ID}] Executando Job ${job.job_id}: target=${job.target} profile=${job.profile}`);
-  const scanOut = await runLiveLocalPortScan(job.target, null, { profile: job.profile || "standard" });
+  let scanOut;
+  try {
+    scanOut = await runLiveLocalPortScan(job.target, null, { profile: job.profile || "standard" });
+  } catch (err) {
+    const errMsg = err?.message || "Falha interna no scanner LAN do Red Probe";
+    await signedFetch("POST", `/api/v1/probes/jobs/${encodeURIComponent(job.job_id)}/result`, {
+      probe_id: PROBE_ID,
+      status: "failed",
+      error: errMsg,
+    }).catch(() => {});
+    throw err;
+  }
   console.log(`[PROBE ${PROBE_ID}] Concluído em ${scanOut.duration_ms}ms: ${scanOut.hosts.length} host(s) vivos de ${scanOut.ips_probed} IPs.`);
 
   const submitRes = await signedFetch("POST", `/api/v1/probes/jobs/${encodeURIComponent(job.job_id)}/result`, {
