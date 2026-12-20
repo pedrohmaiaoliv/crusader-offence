@@ -70,9 +70,13 @@ function isSafeRemoteLanTarget(target) {
     const allowed = ALLOWED_PREFIXES.some((rawP) => {
       const p = rawP.trim();
       if (!p) return false;
-      // Ensure dot/colon boundary so "10.1" never loosely matches "10.10.0.1"
+      // Ensure dot/colon boundary so "10.1" never loosely matches "10.10.0.1",
+      // and a full 4-octet IPv4 allowlist ("192.168.1.10") can NEVER be expanded to a /24!
       if (p.endsWith(".") || p.endsWith(":")) return s.startsWith(p);
-      return s === p || s.startsWith(`${p}.`) || s.startsWith(`${p}/`) || s.startsWith(`${p}:`);
+      if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(p)) {
+        return s === p || s === `${p}/32`;
+      }
+      return s === p || s.startsWith(`${p}.`) || s.startsWith(`${p}:`);
     });
     if (!allowed) return false;
   }

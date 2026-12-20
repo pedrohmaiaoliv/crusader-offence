@@ -64,6 +64,62 @@ function getClientIp(request) {
   return request.headers.get("CF-Connecting-IP") || request.headers.get("X-Real-IP") || "local";
 }
 
+function parseJsonStrict(rawText) {
+  if (!rawText || !String(rawText).trim()) return {};
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Corpo JSON deve ser um objeto");
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "JSON inválido no corpo da requisição");
+  }
+}
+
+async function pushOffenceSummaryToSoc(env, actorObj) {
+  if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") return;
+  if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) return;
+  try {
+    const hist = await listPentestHistory(env);
+    const list = Array.isArray(hist?.scans) ? hist.scans : [];
+    if (!list.length) return;
+    const validScores = list.map((s) => Number(s?.score)).filter((n) => Number.isFinite(n));
+    const avgScore = validScores.length
+      ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
+      : null;
+    const latest = list[0];
+    const payloadText = JSON.stringify({
+      scans_count: list.length,
+      avg_score: avgScore,
+      latest_score: Number.isFinite(Number(latest?.score)) ? Number(latest.score) : null,
+      latest_grade: latest?.grade || null,
+      latest_target: latest?.target || null,
+      open_critical_findings: list.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
+      open_high_findings: list.reduce((a, s) => a + Number(s?.high_count || 0), 0),
+    });
+    const fwdHeaders = await signPurpleBridgeHeaders(
+      actorObj || { subject_id: "offence-sync", role: "grc_officer" },
+      payloadText,
+      env.INTERNAL_BRIDGE_SECRET,
+      {
+        method: "POST",
+        pathname: "/api/v2/purple/sync-summary",
+      }
+    );
+    await env.SOC_SVC.fetch(
+      new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/sync-summary", {
+        method: "POST",
+        headers: fwdHeaders,
+        body: payloadText,
+      })
+    );
+  } catch {
+    // Best-effort telemetry sync to SOC Board
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -164,10 +220,6 @@ export default {
         if (!currentActor.authenticated) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Sessão autenticada obrigatória para Step-Up 2FA");
         }
-        const expectedKey = env?.OPERATOR_ACCESS_KEY;
-        if (!expectedKey || expectedKey.length < 16) {
-          throw new AppError(ERROR_CODES.UNAUTHENTICATED, "OPERATOR_ACCESS_KEY não configurada");
-        }
         if (!env?.TOTP_MFA_SECRET || String(env.TOTP_MFA_SECRET).trim().length < 16) {
           throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
         }
@@ -222,7 +274,7 @@ export default {
         }
 
         if (isProbeRegister) {
-          const body = rawBody ? JSON.parse(rawBody) : {};
+          const body = parseJsonStrict(rawBody);
           const probe = await registerProbeHeartbeat(env, { ...body, probe_id: probeActor.probe_id || body.probe_id });
           return jsonRes({ ok: true, probe });
         }
@@ -233,7 +285,7 @@ export default {
         }
 
         if (isProbeResult) {
-          const body = rawBody ? JSON.parse(rawBody) : {};
+          const body = parseJsonStrict(rawBody);
           if (body?.status === "failed") {
             const failedJob = await failProbeJob(env, jobResM[1], body?.error || body?.reason, probeActor.probe_id);
             return jsonRes({ ok: true, job: failedJob });
@@ -243,6 +295,7 @@ export default {
           const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id, () =>
             saveScanHistory(env, report)
           );
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc(env, probeActor));
           return jsonRes({ ok: true, job, scan_id: report.scan_id });
         }
       }
@@ -264,6 +317,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = runInternalImport(body, { authCtx: importActor });
         await saveScanHistory(env, report);
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc(env, importActor));
         return jsonRes(report);
       }
 
@@ -312,41 +366,8 @@ export default {
         }
       };
 
-      const pushOffenceSummaryToSoc = async () => {
-        if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") return;
-        if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) return;
-        try {
-          const hist = await listPentestHistory(env);
-          const list = Array.isArray(hist?.scans) ? hist.scans : [];
-          if (!list.length) return;
-          const validScores = list.map((s) => Number(s?.score)).filter((n) => Number.isFinite(n));
-          const avgScore = validScores.length
-            ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
-            : null;
-          const latest = list[0];
-          const payloadText = JSON.stringify({
-            scans_count: list.length,
-            avg_score: avgScore,
-            latest_score: Number.isFinite(Number(latest?.score)) ? Number(latest.score) : null,
-            latest_grade: latest?.grade || null,
-            latest_target: latest?.target || null,
-            open_critical_findings: list.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
-            open_high_findings: list.reduce((a, s) => a + Number(s?.high_count || 0), 0),
-          });
-          const fwdHeaders = await signPurpleBridgeHeaders(actor, payloadText, env.INTERNAL_BRIDGE_SECRET, {
-            method: "POST",
-            pathname: "/api/v2/purple/sync-summary",
-          });
-          await env.SOC_SVC.fetch(
-            new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/sync-summary", {
-              method: "POST",
-              headers: fwdHeaders,
-              body: payloadText,
-            })
-          );
-        } catch {
-          // Best-effort telemetry sync to SOC Board
-        }
+      const scheduleSummarySync = () => {
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc(env, actor));
       };
 
       if (url.pathname === "/api/v1/engagements" && request.method === "GET") {
@@ -392,14 +413,14 @@ export default {
       if (url.pathname === "/api/v1/dast" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = await runDastScan(null, env, body, { authCtx: actor, traceId });
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
       if (url.pathname === "/api/v1/sast" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const report = await runSastScan(null, env, body, { authCtx: actor, traceId });
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
@@ -418,7 +439,7 @@ export default {
         const report = await runExternalRecon(env, body, { authCtx: actor });
         if (engagementContext) report.engagement_context = engagementContext;
         await saveScanHistory(env, report);
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
@@ -426,6 +447,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = runJwtAudit(body, { authCtx: actor });
         await saveScanHistory(env, report);
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
@@ -433,7 +455,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = runAiConfigAudit(body, { authCtx: actor });
         await saveScanHistory(env, report);
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
@@ -441,7 +463,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const report = await runAiEndpointAudit(env, body, { authCtx: actor });
         await saveScanHistory(env, report);
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
         return jsonRes(report);
       }
 
@@ -497,6 +519,7 @@ export default {
       if (retestMatch && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const updated = await recordFindingRetest(env, retestMatch[1], body, actor);
+        scheduleSummarySync();
         return jsonRes({ ok: true, report: updated });
       }
 
@@ -525,7 +548,7 @@ export default {
         };
 
         // Extract MITRE ATT&CK & ATLAS technique exposures from recent Offence reports for true Red x Blue correlation
-        const TECH_RE = /\b(?:AML\.T\d{4}|T\d{4}(?:\.\d{3})?)\b/gi;
+        const TECH_RE = /\b(?:AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b/gi;
         const redTechStats = new Map();
         const addRedTech = (techRaw, isOpen, scanId) => {
           const tech = String(techRaw || "").toUpperCase();
@@ -542,6 +565,7 @@ export default {
         const recentReports = await Promise.all(recentScanIds.map((id) => getPentestReport(env, id).catch(() => null)));
         for (const rep of recentReports) {
           if (!rep) continue;
+          const findingTechStatus = new Map(); // tech -> { open: number, mitigated: number }
           for (const f of rep.findings || []) {
             const isOpen = (f?.retest_status || "open") !== "mitigated";
             const blob = `${f?.owasp || ""} ${f?.title || ""} ${f?.id || ""}`;
@@ -554,38 +578,51 @@ export default {
             }
             for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
               addRedTech(t, isOpen, rep.scan_id);
+              const ft = findingTechStatus.get(t) || { open: 0, mitigated: 0 };
+              if (isOpen) ft.open += 1;
+              else ft.mitigated += 1;
+              findingTechStatus.set(t, ft);
             }
           }
           const hasOpenFinding = (rep.findings || []).some((f) => (f?.retest_status || "open") !== "mitigated");
           for (const ch of rep.attack_chains || []) {
             const hits = String(ch?.mitre || "").match(TECH_RE) || [];
-            for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
-              addRedTech(t, hasOpenFinding, rep.scan_id);
+            const uniqHits = [...new Set(hits.map((x) => x.toUpperCase()))];
+            // Determine per-chain open status from its own findings if mapped; avoid re-opening already mitigated findings!
+            const mappedStatuses = uniqHits.map((t) => findingTechStatus.get(t)).filter(Boolean);
+            const chainIsOpen = mappedStatuses.length > 0
+              ? mappedStatuses.some((s) => s.open > 0)
+              : hasOpenFinding;
+            for (const t of uniqHits) {
+              if (findingTechStatus.has(t)) continue; // already accounted for by its finding(s)
+              addRedTech(t, chainIsOpen, rep.scan_id);
             }
           }
         }
 
-        // Canonical matching: NEVER split MITRE ATLAS ("AML.T0051") on "." (which falsely collapses all ATLAS IDs into "AML"!)
+        // Canonical matching:
+        // - MITRE ATLAS ("AML.T0051") matches exact ID or parent/child ("AML.T0051" <-> "AML.T0051.001"), NEVER cross-technique.
+        // - MITRE ATT&CK matches exact ID or parent<->child ("T1078" <-> "T1078.004"), NEVER sibling<->sibling ("T1078.001" !== "T1078.004")!
         const isAtlasTech = (id) => /^AML\.T\d{4}/i.test(id);
-        const attackBase = (id) => {
-          const up = String(id || "").toUpperCase();
-          if (isAtlasTech(up)) return up; // Exact ATLAS technique match only (AML.T0051 !== AML.T0048)
-          return up.split(".")[0]; // ATT&CK parent family (T1078.004 -> T1078)
-        };
+        const isSubtechnique = (id) =>
+          isAtlasTech(id) ? /^AML\.T\d{4}\.\d{3}$/i.test(id) : /^T\d{4}\.\d{3}$/i.test(id);
         const matchedRedTechniques = new Set();
 
         const matchRedStatsForTechnique = (blueTechId) => {
           const bt = String(blueTechId || "").toUpperCase();
           const btAtlas = isAtlasTech(bt);
-          const btBase = attackBase(bt);
+          const btIsSub = isSubtechnique(bt);
           let total = 0;
           let open = 0;
           let mitigated = 0;
           for (const [rt, st] of redTechStats.entries()) {
             const rtAtlas = isAtlasTech(rt);
-            const isMatch = btAtlas || rtAtlas
-              ? rt === bt // ATLAS MUST match exact technique ID!
-              : rt === bt || attackBase(rt) === btBase;
+            if (btAtlas !== rtAtlas) continue;
+            const rtIsSub = isSubtechnique(rt);
+            const isMatch =
+              rt === bt ||
+              (!btIsSub && rt.startsWith(`${bt}.`)) ||
+              (!rtIsSub && bt.startsWith(`${rt}.`));
             if (isMatch) {
               matchedRedTechniques.add(rt);
               total += st.total;
@@ -659,22 +696,24 @@ export default {
           });
         }
 
-        // Surface open Red techniques that have NO Blue Sigma rule at all (e.g. T1610, T1021.001/.002, T1486, T1552.001)
-        for (const [rt, st] of redTechStats.entries()) {
-          if (st.open > 0 && !matchedRedTechniques.has(rt)) {
-            exposedAndBlind.push({
-              rule_id: null,
-              technique_id: rt,
-              framework: isAtlasTech(rt) ? "MITRE ATLAS" : "MITRE ATT&CK",
-              name: `Exposição Red sem regra Sigma mapeada (${rt})`,
-              status: "UNCOVERED_BY_SIGMA",
-              red_open_exposures: st.open,
-              blue_live_detections: 0,
-            });
+        // Surface open Red techniques that have NO Blue Sigma rule ONLY when SOC bridge returned a real matrix
+        if (socMatrix && Array.isArray(socMatrix.matrix)) {
+          for (const [rt, st] of redTechStats.entries()) {
+            if (st.open > 0 && !matchedRedTechniques.has(rt)) {
+              exposedAndBlind.push({
+                rule_id: null,
+                technique_id: rt,
+                framework: isAtlasTech(rt) ? "MITRE ATLAS" : "MITRE ATT&CK",
+                name: `Exposição Red sem regra Sigma mapeada (${rt})`,
+                status: "UNCOVERED_BY_SIGMA",
+                red_open_exposures: st.open,
+                blue_live_detections: 0,
+              });
+            }
           }
         }
 
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc());
+        scheduleSummarySync();
 
         return jsonRes({
           ok: true,

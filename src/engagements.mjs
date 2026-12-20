@@ -294,6 +294,32 @@ export async function createEngagement(env, body, authCtx = {}) {
   return decorateEngagement(engagement, nowMs);
 }
 
+function normalizeDomainTarget(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  } catch {
+    return trimmed
+      .toLowerCase()
+      .replace(/^[a-z]+:\/\//i, "")
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, "")
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.+$/, "");
+  }
+}
+
+function cidrOverlapsAny(target, allowedCidrs = []) {
+  const reqBounds = parseIpv4TargetBounds(target, { minPrefix: 24, minIpv6Prefix: 128 });
+  if (!reqBounds) return false;
+  return (allowedCidrs || []).some((c) => {
+    const b = parseIpv4TargetBounds(c, { minPrefix: 16, minIpv6Prefix: 48 });
+    return Boolean(b && b.family === reqBounds.family && reqBounds.start <= b.end && reqBounds.end >= b.start);
+  });
+}
+
 export async function toggleEngagementKillSwitch(env, engagementId, body, authCtx = {}) {
   const list = await readStore(env);
   const idx = list.findIndex((e) => e.engagement_id === engagementId);
@@ -323,7 +349,10 @@ export async function toggleEngagementKillSwitch(env, engagementId, body, authCt
         let changed = false;
         const nextJobs = [];
         for (const j of jobs) {
-          if (j.engagement_id === engagementId && (j.status === "queued" || j.status === "running")) {
+          const isActiveJob = j.status === "queued" || j.status === "running";
+          const matchesBound = j.engagement_id === engagementId;
+          const matchesUnboundCidr = !j.engagement_id && j.target && cidrOverlapsAny(j.target, updated.allowed_cidrs);
+          if (isActiveJob && (matchesBound || matchesUnboundCidr)) {
             const aborted = {
               ...j,
               status: "aborted_kill_switch",
@@ -410,14 +439,7 @@ export async function assertEngagementAllowsTarget(env, engagementId, { kind, ta
       );
     }
   } else if (kind === "domain") {
-    let host = String(target || "").trim().toLowerCase();
-    if (/^https?:\/\//.test(host)) {
-      try {
-        host = new URL(host).hostname.toLowerCase();
-      } catch {
-        // leave as-is
-      }
-    }
+    const host = normalizeDomainTarget(target);
     const allowed = eng.allowed_domains.some((rule) => domainMatchesRule(host, rule));
     if (!allowed) {
       throw new AppError(
@@ -459,14 +481,7 @@ export async function assertNoActiveKillSwitchForTarget(env, { kind, target }) {
         );
       }
     } else if (kind === "domain") {
-      let host = String(target || "").trim().toLowerCase();
-      if (/^https?:\/\//.test(host)) {
-        try {
-          host = new URL(host).hostname.toLowerCase();
-        } catch {
-          // leave as-is
-        }
-      }
+      const host = normalizeDomainTarget(target);
       const hit = (eng.allowed_domains || []).some((rule) => domainMatchesRule(host, rule));
       if (hit) {
         throw new AppError(

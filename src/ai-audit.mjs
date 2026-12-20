@@ -1,4 +1,4 @@
-import { assertEngagementAllowsTarget } from "./engagements.mjs";
+import { assertEngagementAllowsTarget, assertNoActiveKillSwitchForTarget } from "./engagements.mjs";
 import { AppError, ERROR_CODES, randomId, redactPii } from "./lib.mjs";
 import { getDomainOwnershipStatus } from "./ownership.mjs";
 import { validatePublicTargetUrl } from "./pentest.mjs";
@@ -74,26 +74,33 @@ function isInsecurePlainHttpTransport(candidate) {
 
 function extractNpxPackageToken(cmd, args) {
   const flagsWithValue = new Set(["-p", "--package", "-c", "--call", "--from", "--with", "--python", "--index-url"]);
+  let afterDoubleDash = false;
   for (let i = 0; i < args.length; i += 1) {
     const a = String(args[i] || "").trim();
     if (!a) continue;
-    if (a === "--") break; // everything after -- is passed to the invoked tool, not npx/uvx package spec
-    const eqMatch = /^(?:-p|--package|--from)=(.+)$/.exec(a);
-    if (eqMatch) {
-      const pkg = eqMatch[1].trim();
-      if (pkg && !pkg.startsWith("-")) return pkg;
+    if (a === "--") {
+      // If no package was seen before "--" (e.g., `npx -y -- pkg`), the next non-path token IS the package
+      afterDoubleDash = true;
       continue;
     }
-    if (flagsWithValue.has(a)) {
-      if (a === "-p" || a === "--package" || a === "--from") {
-        const pkg = String(args[i + 1] || "").trim();
+    if (!afterDoubleDash) {
+      const eqMatch = /^(?:-p|--package|--from)=(.+)$/.exec(a);
+      if (eqMatch) {
+        const pkg = eqMatch[1].trim();
         if (pkg && !pkg.startsWith("-")) return pkg;
+        continue;
       }
-      i += 1;
-      continue;
+      if (flagsWithValue.has(a)) {
+        if (a === "-p" || a === "--package" || a === "--from") {
+          const pkg = String(args[i + 1] || "").trim();
+          if (pkg && !pkg.startsWith("-")) return pkg;
+        }
+        i += 1;
+        continue;
+      }
+      if (a.startsWith("-")) continue;
     }
-    if (a.startsWith("-")) continue;
-    // Skip filesystem paths or URLs passed as arguments after the package
+    // Skip filesystem paths or URLs passed as arguments
     if (/^(?:\/|\.{1,2}[\\/]|~\/|[a-zA-Z]:[\\/])/.test(a)) continue;
     return a;
   }
@@ -273,7 +280,7 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
     if (toolMatches.length > 0 && !strictHitlTrue) {
       unguardedTools.push(...new Set(toolMatches.map((t) => t.toLowerCase())));
     }
-    const transM = /(?:http:\/\/(?!127\.0\.0\.1|localhost)[a-z0-9.-]+(?::\d+)?|0\.0\.0\.0:\d{2,5}|"tls"\s*:\s*false|"verify_ssl"\s*:\s*false)/i.exec(
+    const transM = /(?:http:\/\/(?!(?:127\.0\.0\.1|localhost)(?![.\w-]))[a-z0-9.-]+(?::\d+)?|0\.0\.0\.0:\d{2,5}|"tls"\s*:\s*false|"verify_ssl"\s*:\s*false)/i.exec(
       configText
     );
     if (transM) insecureTransports.push(transM[0]);
@@ -437,6 +444,8 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
       kind: "domain",
       target: parsedUrl.hostname,
     });
+  } else {
+    await assertNoActiveKillSwitchForTarget(env, { kind: "domain", target: parsedUrl.hostname });
   }
   const ownershipStatus = await getDomainOwnershipStatus(env, parsedUrl.hostname).catch(() => null);
   if (

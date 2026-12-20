@@ -643,12 +643,21 @@
             showToast("🛰️ Job " + job.job_id + " enfileirado! Aguardando Red Probe na LAN executar...", "info");
             // Poll up to 45s for the Probe to finish the /24 scan
             let completed = null;
+            let terminalError = null;
             for (let i = 0; i < 22; i += 1) {
               await new Promise((r) => setTimeout(r, 2000));
               const st = await api("/api/v1/probes/jobs/" + encodeURIComponent(job.job_id));
-              btn.textContent = "🛰️ Probe: " + (st.job?.status || "queued").toUpperCase() + "...";
-              if (st.job?.status === "completed" && st.report) {
+              const jStatus = st.job?.status || "queued";
+              btn.textContent = "🛰️ Probe: " + jStatus.toUpperCase() + "...";
+              if (jStatus === "completed" && st.report) {
                 completed = st.report;
+                break;
+              }
+              if (jStatus === "failed" || jStatus === "aborted_kill_switch" || jStatus === "expired") {
+                terminalError =
+                  jStatus === "aborted_kill_switch"
+                    ? "⛔ Job abortado pelo Kill Switch: " + (st.job?.abort_reason || "parada de emergência")
+                    : "✖ Job encerrado (" + jStatus + "): " + (st.job?.error_reason || st.job?.abort_reason || "falha no Red Probe");
                 break;
               }
             }
@@ -656,6 +665,8 @@
               renderReport(completed);
               el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
               showToast("✓ Red Probe concluiu a varredura de " + target + " (" + completed.hosts_scanned + " host(s) · " + completed.total_open_ports + " portas)!", "ok");
+            } else if (terminalError) {
+              showToast(terminalError, "err");
             } else {
               showToast("Job enfileirado (" + job.job_id + "). Rode 'npm run probe' na LAN — quando concluir, aparecerá no Histórico!", "info");
             }
@@ -1101,6 +1112,27 @@
           if (!matrix.length) {
             rowsBox.appendChild(span("Conecte ao Crusader SOC via SOC_SVC para exibir a matriz cruzada ATT&CK / ATLAS.", "muted"));
             return;
+          }
+          const uncovered = (data.exposed_and_blind || []).filter((x) => x.status === "UNCOVERED_BY_SIGMA");
+          for (const item of uncovered) {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            row.style.borderColor = "rgba(244,63,94,0.85)";
+            const top = document.createElement("div");
+            top.className = "chip-row";
+            top.appendChild(span("🚨 SEM REGRA SIGMA (" + item.red_open_exposures + " Red aberto)", "badge sev-critical"));
+            top.appendChild(span(item.technique_id, "badge sev-info"));
+            top.appendChild(span(item.framework || "MITRE ATT&CK", "badge sev-ai"));
+            const t = document.createElement("strong");
+            t.textContent = item.name || ("Exposição Red sem detecção Blue: " + item.technique_id);
+            top.appendChild(t);
+            row.appendChild(top);
+            const meta = document.createElement("div");
+            meta.className = "muted mono";
+            meta.style.marginTop = "3px";
+            meta.textContent = "Blue Live: 0 (nenhuma regra Sigma mapeada para esta técnica) · Red Abertos: " + item.red_open_exposures;
+            row.appendChild(meta);
+            rowsBox.appendChild(row);
           }
           for (const item of matrix) {
             const row = document.createElement("div");

@@ -831,6 +831,23 @@ export async function claimNextProbeJob(env, probeId) {
           abort_reason: eng?.kill_switch_reason || `Engagement indisponível (${eng?.effective_status || "not_found"})`,
         };
         list[i] = aborted;
+        cacheJobInMemory(aborted);
+        await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
+        listChanged = true;
+        continue;
+      }
+    } else if (candidate.target) {
+      try {
+        await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target: candidate.target });
+      } catch (ksErr) {
+        const aborted = {
+          ...candidate,
+          status: "aborted_kill_switch",
+          completed_at: new Date().toISOString(),
+          abort_reason: ksErr?.message || "Kill Switch ativo para esta sub-rede",
+        };
+        list[i] = aborted;
+        cacheJobInMemory(aborted);
         await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
         listChanged = true;
         continue;
