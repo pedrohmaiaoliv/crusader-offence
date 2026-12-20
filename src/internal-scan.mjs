@@ -106,7 +106,7 @@ const BANNER_CVE_SIGNATURES = [
     cvss: 10.0,
     severity: "critical",
     cisa_kev: true,
-    re: /Redis\s+(?:5\.|6\.[0-2]\.|7\.0\.0)\b/i,
+    re: /Redis(?:\s+key-value\s+store)?\s+(?:5\.|6\.[0-2]\.|7\.0\.0)\b/i,
     title: "Redis Lua Sandbox Escape — CVSS 10.0 RCE (CISA KEV em pacotes Debian/Ubuntu)",
     remediation: "Atualize o Redis e desabilite exposição externa + ative ACL/requirepass.",
   },
@@ -115,8 +115,8 @@ const BANNER_CVE_SIGNATURES = [
     cvss: 9.8,
     severity: "critical",
     cisa_kev: true,
-    // Excludes patched LTS 2.426.3+ and weekly >= 2.442
-    re: /Jenkins\s+2\.(?:[0-3]\d\d|4(?:[01]\d|2[0-5]|26\.[0-2]|2[7-9]|3\d|40(?!\.1)|41))\b/i,
+    // Excludes patched LTS 2.426.3+, 2.440.1+ (2.440.1/2.440.2/2.440.3) and weekly >= 2.442
+    re: /Jenkins\s+2\.(?:[0-3]\d\d|4(?:[01]\d|2[0-5]|26\.[0-2]|2[7-9]|3\d|40(?![.\d])|41))\b/i,
     title: "Jenkins CLI Arbitrary File Read → RCE (CISA KEV — validar versão exata/LTS)",
     remediation: "Atualize o Jenkins para >= 2.442 ou LTS >= 2.426.3 imediatamente.",
   },
@@ -290,6 +290,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       if (p.verified_vuln === "REDIS_UNAUTH_PONG") {
         findings.push({
           id: `NET-VERIFIED-REDIS-UNAUTH`,
+          finding_uid: `NET-VERIFIED-REDIS-UNAUTH@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "critical",
           owasp: "A01:2021 Broken Access Control (Confirmed)",
           title: `${h.ip}:${portNum} — Redis SEM AUTENTICAÇÃO CONFIRMADO (+PONG)`,
@@ -301,6 +304,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       } else if (p.verified_vuln === "DOCKER_UNAUTH_API") {
         findings.push({
           id: `NET-VERIFIED-DOCKER-RCE`,
+          finding_uid: `NET-VERIFIED-DOCKER-RCE@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "critical",
           owasp: "MITRE T1610 · Container Escape (Confirmed)",
           title: `${h.ip}:${portNum} — Docker API SEM TLS/AUTH CONFIRMADO (RCE Root)`,
@@ -312,6 +318,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       } else if (p.verified_vuln === "ELASTIC_UNAUTH_CLUSTER") {
         findings.push({
           id: `NET-VERIFIED-ELASTIC-UNAUTH`,
+          finding_uid: `NET-VERIFIED-ELASTIC-UNAUTH@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "critical",
           owasp: "A01:2021 Exposed Data Store (Confirmed)",
           title: `${h.ip}:${portNum} — Elasticsearch SEM AUTENTICAÇÃO CONFIRMADO`,
@@ -323,6 +332,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       } else if (p.verified_vuln === "OLLAMA_UNAUTH_API") {
         findings.push({
           id: `NET-VERIFIED-OLLAMA-UNAUTH`,
+          finding_uid: `NET-VERIFIED-OLLAMA-UNAUTH@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "critical",
           owasp: "OWASP LLM10 · MITRE ATLAS AML.T0040 (Confirmed)",
           title: `${h.ip}:${portNum} — Ollama LLM API SEM AUTENTICAÇÃO CONFIRMADO (/api/tags)`,
@@ -334,6 +346,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       } else if (p.verified_vuln === "QDRANT_UNAUTH_VECTORDB") {
         findings.push({
           id: `NET-VERIFIED-QDRANT-UNAUTH`,
+          finding_uid: `NET-VERIFIED-QDRANT-UNAUTH@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "critical",
           owasp: "OWASP LLM02 · MITRE ATLAS AML.T0024 (Confirmed)",
           title: `${h.ip}:${portNum} — Qdrant Vector DB (RAG) SEM AUTENTICAÇÃO CONFIRMADO (/collections)`,
@@ -345,6 +360,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       } else if (risk) {
         findings.push({
           id: `NET-PORT-${portNum}`,
+          finding_uid: `NET-PORT-${portNum}@${h.ip}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: risk.sev,
           owasp: risk.owasp,
           title: `${h.ip}${h.hostname ? ` (${h.hostname})` : ""}:${portNum}/${p.proto} — ${risk.title}`,
@@ -361,6 +379,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       for (const cve of bannerCves) {
         findings.push({
           id: `NET-CVE-${cve.cve_id}`,
+          finding_uid: `NET-CVE-${cve.cve_id}@${h.ip}:${portNum}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: cve.severity,
           owasp: `A06:2021 Vulnerable Components · ${cve.cve_id}${cve.cisa_kev ? " · CISA KEV" : ""}`,
           cve_id: cve.cve_id,
@@ -376,6 +397,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       if (/(OpenSSH[_/\s]+[4-7]\.|Apache\/2\.2|IIS\/[67]\.|vsftpd\s+2\.3\.4|SMBv1|PHP\/[57]\.)/i.test(b)) {
         findings.push({
           id: `NET-OUTDATED-BANNER-${portNum}`,
+          finding_uid: `NET-OUTDATED-BANNER-${portNum}@${h.ip}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "high",
           owasp: "A06:2021 Vulnerable & Outdated Components",
           title: `Serviço obsoleto/vulnerável detectado em ${h.ip}:${portNum} (${b})`,
@@ -390,6 +414,9 @@ export function evaluateInternalHosts(hosts, targetLabel, sourceKind, authCtx = 
       if (p.http_title && /(admin|login|jenkins|kibana|grafana|portainer|phpmyadmin|router|mikrotik|tomcat|swagger|dashboard)/i.test(p.http_title)) {
         findings.push({
           id: `NET-HTTP-PANEL-${portNum}`,
+          finding_uid: `NET-HTTP-PANEL-${portNum}@${h.ip}`,
+          host_ip: h.ip,
+          port: portNum,
           severity: "medium",
           owasp: "A05:2021 Security Misconfiguration",
           title: `Painel/interface administrativa exposta em ${h.ip}:${portNum} ("${p.http_title}")`,
@@ -600,7 +627,7 @@ const PROBE_JOBS_KEY = "offence:probe_jobs:v1";
 const PROBE_CONTROL_KEY = "offence:probe_control:v1";
 const memoryProbes = new Map();
 const memoryJobs = new Map();
-const JOB_STATUS_RANK = { queued: 1, running: 2, completed: 3, failed: 3, aborted: 3 };
+const JOB_STATUS_RANK = { queued: 1, running: 2, completed: 3, failed: 3, aborted: 3, aborted_kill_switch: 3, expired: 3 };
 
 function cacheJobInMemory(job) {
   if (!job?.job_id) return;
@@ -666,7 +693,12 @@ export async function listProbes(env) {
   const raw = (await env.TI_KV.get(PROBES_INDEX_KEY, "json").catch(() => [])) || [];
   const merged = new Map();
   for (const p of Array.isArray(raw) ? raw : []) merged.set(p.probe_id, p);
-  for (const [k, v] of memoryProbes.entries()) merged.set(k, v);
+  for (const [k, v] of memoryProbes.entries()) {
+    const existing = merged.get(k);
+    if (!existing || Date.parse(v.last_seen_at || 0) >= Date.parse(existing.last_seen_at || 0)) {
+      merged.set(k, v);
+    }
+  }
   const nowMs = Date.now();
   const probes = Array.from(merged.values()).map((p) => {
     const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));

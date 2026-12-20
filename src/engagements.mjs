@@ -236,26 +236,35 @@ export async function createEngagement(env, body, authCtx = {}) {
   }
 
   const nowMs = Date.now();
-  const startsAt = body?.starts_at ? new Date(body.starts_at).toISOString() : new Date(nowMs).toISOString();
-  if (Number.isNaN(Date.parse(startsAt))) {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "starts_at inválido (use formato ISO-8601)");
+  let startMs = nowMs;
+  if (body?.starts_at !== undefined && body?.starts_at !== null && String(body.starts_at).trim() !== "") {
+    startMs = Date.parse(body.starts_at);
+    if (Number.isNaN(startMs)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "starts_at inválido (use formato ISO-8601)");
+    }
   }
+  const startsAt = new Date(startMs).toISOString();
 
+  const MAX_DURATION_MS = 720 * 3600 * 1000; // 30 days hard cap
   let expiresAt;
-  if (body?.expires_at) {
-    if (Number.isNaN(Date.parse(body.expires_at))) {
+  if (body?.expires_at !== undefined && body?.expires_at !== null && String(body.expires_at).trim() !== "") {
+    const expMs = Date.parse(body.expires_at);
+    if (Number.isNaN(expMs)) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, "expires_at inválido (use formato ISO-8601)");
     }
-    expiresAt = new Date(body.expires_at).toISOString();
+    if (expMs - startMs > MAX_DURATION_MS) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Janela máxima do Engagement é de 30 dias (720 horas)");
+    }
+    expiresAt = new Date(expMs).toISOString();
   } else {
     const hours = Number(body?.duration_hours ?? 24);
     if (!Number.isFinite(hours) || hours < 1 || hours > 720) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, "duration_hours deve estar entre 1 e 720 horas (30 dias)");
     }
-    expiresAt = new Date(Date.parse(startsAt) + hours * 3600 * 1000).toISOString();
+    expiresAt = new Date(startMs + hours * 3600 * 1000).toISOString();
   }
 
-  if (Date.parse(expiresAt) <= Date.parse(startsAt)) {
+  if (Date.parse(expiresAt) <= startMs) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, "expires_at deve ser posterior a starts_at");
   }
 

@@ -1,4 +1,4 @@
-import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
+import { AppError, ERROR_CODES, randomId, redactPii } from "./lib.mjs";
 import { validatePublicTargetUrl } from "./pentest.mjs";
 
 const TAKEOVER_FINGERPRINTS = [
@@ -37,12 +37,35 @@ async function fetchJsonTimeout(fetchImpl, url, headers = {}, timeoutMs = 4500) 
   }
 }
 
+async function readBoundedTextStream(res, maxBytes = 32768) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    return (await res.text().catch(() => "")).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let out = "";
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        out += decoder.decode(value, { stream: true });
+      }
+    }
+  } finally {
+    try { await reader.cancel(); } catch {}
+  }
+  return out.slice(0, maxBytes);
+}
+
 async function fetchTextTimeout(fetchImpl, url, init = {}, timeoutMs = 3500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchImpl(url, { ...init, redirect: "manual", signal: controller.signal });
-    const text = (await res.text()).slice(0, 16000);
+    const text = await readBoundedTextStream(res, 16000);
     return { status: res.status, headers: res.headers, text };
   } catch {
     return null;
@@ -81,10 +104,16 @@ export async function runExternalRecon(env, body, opts = {}) {
   }
   if (!/^https?:\/\//i.test(rawTarget)) rawTarget = `https://${rawTarget}`;
   const parsed = validatePublicTargetUrl(rawTarget);
-  const domain = parsed.hostname.toLowerCase();
-  const rootDomain = domain.split(".").length > 2 && !domain.endsWith(".workers.dev") && !domain.endsWith(".com.br")
-    ? domain.split(".").slice(-2).join(".")
-    : domain;
+  const domain = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const MULTI_PART_TLDS = /\.(?:com|gov|org|net|edu|mil|leg|jus|mp)\.(?:br|au|mx|ar|jp|nz|za)$|\.(?:co|org|gov|ac)\.(?:uk|jp|nz|za)$|\.workers\.dev$/i;
+  const parts = domain.split(".");
+  const rootDomain = MULTI_PART_TLDS.test(domain)
+    ? parts.length > 3
+      ? parts.slice(-3).join(".")
+      : domain
+    : parts.length > 2
+      ? parts.slice(-2).join(".")
+      : domain;
 
   const findings = [];
   const [aRecs, aaaaRecs, mxRecs, txtRecs, dmarcRecs, caaRecs, cnameRecs] = await Promise.all([
@@ -371,6 +400,9 @@ export function runJwtAudit(body, opts = {}) {
   } catch {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Não foi possível decodificar Base64URL/JSON do JWT");
   }
+  if (!header || typeof header !== "object" || Array.isArray(header) || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Header e payload JWT devem ser objetos JSON válidos");
+  }
 
   const findings = [];
   const alg = String(header.alg || "none");
@@ -467,14 +499,25 @@ export function runJwtAudit(body, opts = {}) {
     });
   }
 
+  const sanitizedPayload = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (sensitiveKeys.includes(k)) {
+      sanitizedPayload[k] = "[REDACTED_SENSITIVE_CLAIM]";
+    } else if (typeof v === "string") {
+      sanitizedPayload[k] = redactPii(v).masked;
+    } else {
+      sanitizedPayload[k] = v;
+    }
+  }
+
   const { score, grade } = scoreFindings(findings);
   return {
     scan_id: randomId("jwt"),
     scan_type: "jwt",
-    target: `JWT (${alg} · sub=${payload.sub || "unknown"})`,
+    target: `JWT (${alg} · sub=${redactPii(String(payload.sub || "unknown")).masked})`,
     score,
     grade,
-    decoded: { header, payload },
+    decoded: { header, payload: sanitizedPayload, sensitive_claims_redacted: sensitiveKeys.length > 0 },
     coverage_matrix: [
       { code: "JWT-ALG-CHECK", category: "Algoritmo & Assinatura (alg=none / HS / jku)", status: "TESTED" },
       { code: "JWT-LIFETIME", category: "Expiração (exp / nbf / TTL)", status: "TESTED" },

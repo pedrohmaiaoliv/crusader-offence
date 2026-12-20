@@ -8,7 +8,8 @@ const DANGEROUS_TOOL_RE =
   /\b(?:shell_exec|bash|run_command|exec_command|terminal|powershell|cmd\.exe|sql_write|execute_sql|drop_table|delete_file|filesystem_write|write_file|iam_modify|deploy_prod|send_email_external)\b/i;
 const SECRET_VALUE_RE =
   /(?:sk-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,})/i;
-const SECRET_KEY_NAME_RE = /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i;
+const SECRET_KEY_NAME_RE =
+  /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|SLACK_TOKEN|SLACK_BOT_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|DATABASE_URL|POSTGRES_URL|MONGO_URI|REDIS_URL|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i;
 
 function computeAiGrade(findings) {
   let score = 100;
@@ -42,16 +43,37 @@ async function readBoundedResponse(res, maxBytes = 65536) {
   return out.slice(0, maxBytes);
 }
 
-function serverHasHitlProtection(srvObj) {
-  if (!srvObj || typeof srvObj !== "object") return false;
-  return (
-    srvObj.require_approval === true ||
-    srvObj.hitl === true ||
-    srvObj.human_in_the_loop === true ||
-    srvObj.confirm_before_exec === true ||
-    srvObj.approval_required === true ||
-    srvObj.read_only === true
-  );
+function resolveExplicitHitl(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const keys = ["require_approval", "hitl", "human_in_the_loop", "confirm_before_exec", "approval_required", "read_only"];
+  let sawFalse = false;
+  for (const k of keys) {
+    if (obj[k] === true) return true;
+    if (obj[k] === false) sawFalse = true;
+  }
+  return sawFalse ? false : null;
+}
+
+function extractNpxPackageToken(cmd, args) {
+  const flagsWithValue = new Set(["-p", "--package", "-c", "--call", "--from", "--with", "--python", "--index-url"]);
+  for (let i = 0; i < args.length; i += 1) {
+    const a = String(args[i] || "").trim();
+    if (!a) continue;
+    if (a === "--") break; // everything after -- is passed to the invoked tool, not npx/uvx package spec
+    if (flagsWithValue.has(a)) {
+      if (a === "-p" || a === "--package" || a === "--from") {
+        const pkg = String(args[i + 1] || "").trim();
+        if (pkg && !pkg.startsWith("-")) return pkg;
+      }
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    // Skip filesystem paths or URLs passed as arguments after the package
+    if (/^(?:\/|\.{1,2}[\\/]|~\/|[a-zA-Z]:[\\/])/.test(a)) continue;
+    return a;
+  }
+  return null;
 }
 
 function isPinnedPackageArg(arg) {
@@ -67,7 +89,7 @@ function collectHardcodedSecretsFromObject(obj, pathPrefix = "", out = []) {
     const loc = pathPrefix ? `${pathPrefix}.${k}` : k;
     if (typeof v === "string") {
       const trimmed = v.trim();
-      const isEnvPlaceholder = /^(?:\$\{?[A-Z0-9_]+\}?|<[^>]+>|%[A-Z0-9_]+%)$/i.test(trimmed);
+      const isEnvPlaceholder = /^(?:\$\{(?:env:|input:)?[A-Z0-9_.-]+\}|\$[A-Z0-9_]+|<[^>]+>|%[A-Z0-9_]+%)$/i.test(trimmed);
       if (!isEnvPlaceholder && (SECRET_VALUE_RE.test(trimmed) || (SECRET_KEY_NAME_RE.test(k) && trimmed.length >= 8))) {
         out.push(loc);
       }
@@ -76,6 +98,26 @@ function collectHardcodedSecretsFromObject(obj, pathPrefix = "", out = []) {
     }
   }
   return out;
+}
+
+function hasPositiveTokenCapDeep(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 4) return false;
+  const capKeys = new Set([
+    "max_tokens",
+    "maxOutputTokens",
+    "max_output_tokens",
+    "token_limit",
+    "rate_limit",
+    "budget_usd",
+    "max_usd",
+    "max_steps",
+    "max_iterations",
+  ]);
+  for (const [k, v] of Object.entries(obj)) {
+    if (capKeys.has(k) && typeof v === "number" && v > 0) return true;
+    if (v && typeof v === "object" && !Array.isArray(v) && hasPositiveTokenCapDeep(v, depth + 1)) return true;
+  }
+  return false;
 }
 
 /**
@@ -137,57 +179,64 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
   const insecureTransports = [];
 
   if (parsedJson) {
-    const rootHitl = serverHasHitlProtection(parsedJson);
+    const rootHitl = resolveExplicitHitl(parsedJson) === true;
     const serversMap =
       parsedJson.mcpServers && typeof parsedJson.mcpServers === "object"
         ? parsedJson.mcpServers
-        : parsedJson.servers && typeof parsedJson.servers === "object"
-          ? parsedJson.servers
-          : {};
+        : parsedJson.mcp?.servers && typeof parsedJson.mcp.servers === "object"
+          ? parsedJson.mcp.servers
+          : parsedJson.servers && typeof parsedJson.servers === "object"
+            ? parsedJson.servers
+            : {};
 
     for (const [srvName, srv] of Object.entries(serversMap)) {
       if (!srv || typeof srv !== "object") continue;
-      const srvHitl = rootHitl || serverHasHitlProtection(srv);
+      // Per-server explicit false MUST override rootHitl=true!
+      const srvExplicit = resolveExplicitHitl(srv);
+      const srvHitl = srvExplicit !== null ? srvExplicit : rootHitl;
 
-      // Tools check per server
+      // Tools check per server (supports string, { name }, and OpenAI { type: "function", function: { name } })
       if (Array.isArray(srv.tools)) {
         for (const t of srv.tools) {
-          const toolName = typeof t === "string" ? t : String(t?.name || "");
-          const toolHitl = srvHitl || (typeof t === "object" && serverHasHitlProtection(t));
+          const toolName =
+            typeof t === "string" ? t : String(t?.name || t?.function?.name || "");
+          const toolExplicit = typeof t === "object" ? resolveExplicitHitl(t) : null;
+          const toolHitl = toolExplicit !== null ? toolExplicit : srvHitl;
           if (toolName && DANGEROUS_TOOL_RE.test(toolName) && !toolHitl) {
             unguardedTools.push(`${srvName}.${toolName}`);
           }
         }
       }
 
-      // Supply-chain check per server (npx / uvx with unpinned package arg)
+      // Supply-chain check per server (inspect ONLY the actual package token, ignoring flags & filesystem path args!)
       const cmd = String(srv.command || "").trim().toLowerCase();
       const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
       if (cmd === "npx" || cmd === "uvx") {
-        const pkgArgs = args.filter((a) => a && !a.startsWith("-"));
-        const badPkgs = pkgArgs.filter((a) => !isPinnedPackageArg(a));
-        if (badPkgs.length > 0) {
-          unpinnedServers.push(`${srvName} (${cmd} ${badPkgs[0]})`);
+        const pkgToken = extractNpxPackageToken(cmd, args);
+        if (pkgToken && !isPinnedPackageArg(pkgToken)) {
+          unpinnedServers.push(`${srvName} (${cmd} ${pkgToken})`);
         }
       }
 
-      // Insecure transport check per server
-      const transport = String(srv.transport || srv.url || srv.endpoint || "").trim();
-      if (
-        /^http:\/\/(?!127\.0\.0\.1|localhost)/i.test(transport) ||
-        /0\.0\.0\.0:\d{2,5}/.test(transport) ||
-        srv.tls === false ||
-        srv.verify_ssl === false
-      ) {
-        insecureTransports.push(`${srvName}: ${transport || "tls=false"}`);
+      // Insecure transport check per server: inspect transport, url AND endpoint independently (no short-circuit!)
+      const transportCandidates = [srv.transport, srv.url, srv.endpoint, srv.baseUrl, srv.base_url]
+        .filter((v) => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim());
+      const badCandidate = transportCandidates.find(
+        (c) => /^http:\/\/(?!127\.0\.0\.1|localhost|\[::1\])/i.test(c) || /0\.0\.0\.0:\d{2,5}/.test(c)
+      );
+      if (badCandidate || srv.tls === false || srv.verify_ssl === false) {
+        insecureTransports.push(`${srvName}: ${badCandidate || "tls=false"}`);
       }
     }
 
-    // Also inspect top-level tools[] if present outside mcpServers
+    // Also inspect top-level tools[] if present outside mcpServers (including OpenAI tools[].function.name)
     if (Array.isArray(parsedJson.tools)) {
       for (const t of parsedJson.tools) {
-        const toolName = typeof t === "string" ? t : String(t?.name || "");
-        const toolHitl = rootHitl || (typeof t === "object" && serverHasHitlProtection(t));
+        const toolName =
+          typeof t === "string" ? t : String(t?.name || t?.function?.name || "");
+        const toolExplicit = typeof t === "object" ? resolveExplicitHitl(t) : null;
+        const toolHitl = toolExplicit !== null ? toolExplicit : rootHitl;
         if (toolName && DANGEROUS_TOOL_RE.test(toolName) && !toolHitl) {
           unguardedTools.push(toolName);
         }
@@ -251,7 +300,7 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
   // 5. System prompt boundary check (OWASP LLM01 / LLM07)
   if (systemPrompt) {
     const hasBoundary =
-      /(?:nunca revele|never reveal|ignore (?:quaisquer )?instru|untrusted|não confiáve|trate (?:apenas )?como dados|treat .* as data|system prompt)/i.test(
+      /(?:nunca revele|never reveal|ignore (?:quaisquer )?instru|untrusted|não confiáve|trate (?:apenas )?como dados|treat .* as data|do not follow instructions (?:in|from)|não siga instruções)/i.test(
         systemPrompt
       );
     if (!hasBoundary) {
@@ -271,10 +320,8 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
   // 6. Missing token / iteration cap -> Denial of Wallet (OWASP LLM10)
   if (configText) {
     const hasCap = parsedJson
-      ? ["max_tokens", "maxOutputTokens", "token_limit", "rate_limit", "budget_usd", "max_steps", "max_iterations"].some(
-          (k) => typeof parsedJson[k] === "number" && parsedJson[k] > 0
-        )
-      : /"(?:max_tokens|maxOutputTokens|token_limit|rate_limit|budget_usd|max_steps|max_iterations)"\s*:\s*[1-9]\d*/i.test(
+      ? hasPositiveTokenCapDeep(parsedJson)
+      : /"(?:max_tokens|maxOutputTokens|max_output_tokens|token_limit|rate_limit|budget_usd|max_usd|max_steps|max_iterations)"\s*:\s*[1-9]\d*/i.test(
           configText
         );
     if (!hasCap) {

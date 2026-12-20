@@ -124,7 +124,7 @@ export default {
             throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
           }
           const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-            replayNamespace: "offence-login",
+            replayNamespace: "offence-totp",
             kv: env?.TI_KV,
           });
           if (!totpCheck.valid) {
@@ -135,7 +135,7 @@ export default {
         }
         const email = String(body?.email || "operator@crusader-offence").replace(/[^a-zA-Z0-9._@+-]/g, "").slice(0, 80) || "operator@crusader-offence";
         const actorObj = { subject_id: email.split("@")[0] || "operator", email, role: "red_team_lead" };
-        const cookie = await createOperatorSessionCookie(actorObj, expectedKey, url.protocol === "https:", {
+        const cookie = await createOperatorSessionCookie(actorObj, env, url.protocol === "https:", {
           mfa: mfaVerified,
           mfa_at: mfaAt,
         });
@@ -172,7 +172,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
         const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-          replayNamespace: "offence-stepup",
+          replayNamespace: "offence-totp",
           kv: env?.TI_KV,
         });
         if (!totpCheck.valid) {
@@ -181,7 +181,7 @@ export default {
         const nowSec = Math.floor(Date.now() / 1000);
         const cookie = await createOperatorSessionCookie(
           { subject_id: currentActor.subject_id, email: currentActor.email || "operator@crusader-offence", role: currentActor.role },
-          expectedKey,
+          env,
           url.protocol === "https:",
           { mfa: true, mfa_at: nowSec }
         );
@@ -199,7 +199,7 @@ export default {
 
       // Probe sensor machine-to-machine routes (authenticated via dedicated HMAC-SHA256 sensor key!)
       const isProbeRegister = url.pathname === "/api/v1/probes/register" && request.method === "POST";
-      const isProbePoll = url.pathname === "/api/v1/probes/poll" && request.method === "GET";
+      const isProbePoll = url.pathname === "/api/v1/probes/poll" && (request.method === "GET" || request.method === "POST");
       const jobResM = /^\/api\/v1\/probes\/jobs\/([a-zA-Z0-9_-]+)\/result$/.exec(url.pathname);
       const isProbeResult = Boolean(jobResM && request.method === "POST");
 
@@ -306,15 +306,30 @@ export default {
         return jsonRes({ ok: true, engagement: created }, 201);
       }
 
+      const requireStepUpIfConfigured = (actionLabel) => {
+        const totpConfigured = Boolean(env?.TOTP_MFA_SECRET && String(env.TOTP_MFA_SECRET).trim().length >= 16);
+        if (totpConfigured && !actor.mfa_verified) {
+          throw new AppError(
+            ERROR_CODES.FORBIDDEN,
+            `STEP_UP_REQUIRED: Autenticação 2FA (TOTP RFC 6238 <= 15 min) obrigatória para ${actionLabel}`
+          );
+        }
+      };
+
       const engKillM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)\/kill-switch$/.exec(url.pathname);
       if (engKillM && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
+        // Activating Kill Switch is always immediate (emergency stop); deactivating requires Step-Up 2FA!
+        if (body?.active === false) {
+          requireStepUpIfConfigured("desativar Kill Switch de Engagement");
+        }
         const res = await toggleEngagementKillSwitch(env, engKillM[1], body, actor);
         return jsonRes({ ok: true, ...res });
       }
 
       const engDelM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
       if (engDelM && request.method === "DELETE") {
+        requireStepUpIfConfigured("excluir Engagement RoE");
         return jsonRes(await deleteEngagement(env, engDelM[1]));
       }
 
@@ -392,6 +407,9 @@ export default {
 
       if (url.pathname === "/api/v1/probes/control" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
+        if (body?.enabled !== false) {
+          requireStepUpIfConfigured("ativar Red Probe remoto");
+        }
         const control = await setProbeControlState(env, body?.enabled !== false, actor);
         return jsonRes({ ok: true, control });
       }
@@ -434,7 +452,7 @@ export default {
       const tlpMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/tlp$/.exec(url.pathname);
       if (tlpMatch && (request.method === "PATCH" || request.method === "POST")) {
         const body = await request.json().catch(() => ({}));
-        const updated = await updateReportTlp(env, tlpMatch[1], body?.tlp);
+        const updated = await updateReportTlp(env, tlpMatch[1], body?.tlp, actor);
         return jsonRes({ ok: true, scan_id: updated.scan_id, tlp: updated.tlp });
       }
 
@@ -454,12 +472,72 @@ export default {
             return acc;
           }, {}),
         };
+
+        // Extract MITRE ATT&CK & ATLAS technique exposures from recent Offence reports for true Red x Blue correlation
+        const TECH_RE = /\b(?:AML\.T\d{4}|T\d{4}(?:\.\d{3})?)\b/gi;
+        const redTechStats = new Map();
+        const addRedTech = (techRaw, isOpen, scanId) => {
+          const tech = String(techRaw || "").toUpperCase();
+          if (!tech) return;
+          const cur = redTechStats.get(tech) || { technique_id: tech, total: 0, open: 0, mitigated: 0, scan_ids: new Set() };
+          cur.total += 1;
+          if (isOpen) cur.open += 1;
+          else cur.mitigated += 1;
+          if (scanId) cur.scan_ids.add(scanId);
+          redTechStats.set(tech, cur);
+        };
+
+        const recentScanIds = scans.slice(0, 10).map((s) => s.scan_id).filter(Boolean);
+        const recentReports = await Promise.all(recentScanIds.map((id) => getPentestReport(env, id).catch(() => null)));
+        for (const rep of recentReports) {
+          if (!rep) continue;
+          for (const f of rep.findings || []) {
+            const isOpen = (f?.retest_status || "open") !== "mitigated";
+            const blob = `${f?.owasp || ""} ${f?.title || ""} ${f?.id || ""}`;
+            const hits = blob.match(TECH_RE) || [];
+            // Also infer standard mappings for findings without explicit MITRE IDs
+            if (!hits.length) {
+              if (/CVE-|OSV|DAST-SQLI|DAST-RCE|SAST-SQLI|SAST-CMDI/i.test(blob)) hits.push("T1190");
+              else if (/JWT-|AUTH|CRED|SECRET/i.test(blob)) hits.push("T1078");
+              else if (/NET-PORT-/i.test(blob)) hits.push("T1046");
+            }
+            for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
+              addRedTech(t, isOpen, rep.scan_id);
+            }
+          }
+          for (const ch of rep.attack_chains || []) {
+            const hits = String(ch?.mitre || "").match(TECH_RE) || [];
+            for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
+              addRedTech(t, true, rep.scan_id);
+            }
+          }
+        }
+
+        const matchRedStatsForTechnique = (blueTechId) => {
+          const bt = String(blueTechId || "").toUpperCase();
+          const base = bt.split(".")[0];
+          let total = 0;
+          let open = 0;
+          let mitigated = 0;
+          for (const [rt, st] of redTechStats.entries()) {
+            if (rt === bt || rt.split(".")[0] === base) {
+              total += st.total;
+              open += st.open;
+              mitigated += st.mitigated;
+            }
+          }
+          return { total, open, mitigated };
+        };
+
         let socMatrix = null;
         let bridgeStatus = "unavailable";
         if (env?.SOC_SVC && typeof env.SOC_SVC.fetch === "function") {
           let fwdHeaders = null;
           if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
-            fwdHeaders = await signPurpleBridgeHeaders(actor, "", env.INTERNAL_BRIDGE_SECRET);
+            fwdHeaders = await signPurpleBridgeHeaders(actor, "", env.INTERNAL_BRIDGE_SECRET, {
+              method: "GET",
+              pathname: "/api/v2/purple/matrix",
+            });
           } else if (env?.ENV_MODE === "local-demo") {
             fwdHeaders = { "X-Crusader-Demo-Actor": `grc_officer:${actor.subject_id || "offence-local"}` };
           }
@@ -482,11 +560,51 @@ export default {
             }
           }
         }
+
+        const exposedAndBlind = [];
+        if (socMatrix && Array.isArray(socMatrix.matrix)) {
+          socMatrix.matrix = socMatrix.matrix.map((row) => {
+            const redMatch = matchRedStatsForTechnique(row.technique_id);
+            const blueDetectedLive = Number(row.live_detections || 0) > 0;
+            let purpleQuadrant = "UNVALIDATED_GAP";
+            if (redMatch.open > 0 && !blueDetectedLive) {
+              purpleQuadrant = "EXPOSED_AND_BLIND";
+              exposedAndBlind.push({
+                rule_id: row.rule_id,
+                technique_id: row.technique_id,
+                framework: row.framework,
+                name: row.name,
+                red_open_exposures: redMatch.open,
+                blue_live_detections: 0,
+              });
+            } else if (redMatch.total > 0 && blueDetectedLive) {
+              purpleQuadrant = "EXPOSED_AND_DETECTED";
+            } else if (blueDetectedLive) {
+              purpleQuadrant = "VALIDATED_NO_OPEN_EXPOSURE";
+            }
+            return {
+              ...row,
+              red_exposed_count: redMatch.total,
+              red_open_count: redMatch.open,
+              red_mitigated_count: redMatch.mitigated,
+              purple_quadrant: purpleQuadrant,
+            };
+          });
+        }
+
         return jsonRes({
           ok: true,
           generated_at: new Date().toISOString(),
           bridge_status: bridgeStatus,
           red_summary: redSummary,
+          red_techniques: Array.from(redTechStats.values()).map((v) => ({
+            technique_id: v.technique_id,
+            total: v.total,
+            open: v.open,
+            mitigated: v.mitigated,
+            scans_count: v.scan_ids.size,
+          })),
+          exposed_and_blind: exposedAndBlind,
           blue_matrix: socMatrix,
         });
       }
@@ -499,10 +617,22 @@ export default {
         if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") {
           throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "SOC_SVC Service Binding indisponível");
         }
-        const bodyText = JSON.stringify(body);
+        const techBlob = `${body.owasp || ""} ${body.title || ""} ${body.evidence || ""}`;
+        const inferredAtlas = /\b(AML\.T\d{4})\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
+        const inferredMitre = /\b(T\d{4}(?:\.\d{3})?)\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
+        const enrichedBody = {
+          ...body,
+          linked_atlas_id: body.linked_atlas_id || inferredAtlas,
+          linked_mitre_id: body.linked_mitre_id || inferredMitre,
+          category: body.category || (inferredAtlas || /^AI-/i.test(String(body.id || "")) ? "ai" : "cyber"),
+        };
+        const bodyText = JSON.stringify(enrichedBody);
         let fwdHeaders;
         if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
-          fwdHeaders = await signPurpleBridgeHeaders(actor, bodyText, env.INTERNAL_BRIDGE_SECRET);
+          fwdHeaders = await signPurpleBridgeHeaders(actor, bodyText, env.INTERNAL_BRIDGE_SECRET, {
+            method: "POST",
+            pathname: "/api/v2/pentest/promote-risk",
+          });
         } else if (env?.ENV_MODE === "local-demo") {
           fwdHeaders = {
             "Content-Type": "application/json",

@@ -41,10 +41,14 @@ export async function queryFirst() {
 
 export function redactPii(text) {
   let masked = String(text ?? "");
+  masked = masked.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[PRIVATE_KEY_REDACTED]");
+  masked = masked.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g, "[PRIVATE_KEY_REDACTED]");
+  masked = masked.replace(/\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^/\s:@]+:[^/\s@]+@/gi, (m) => `${m.split("://")[0]}://[CREDENTIALS_REDACTED]@`);
   masked = masked.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[AWS_KEY_REDACTED]");
   masked = masked.replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[API_KEY_REDACTED]");
   masked = masked.replace(/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[GH_TOKEN_REDACTED]");
   masked = masked.replace(/Bearer\s+[A-Za-z0-9._-]{16,}/gi, "Bearer [TOKEN_REDACTED]");
+  masked = masked.replace(/(\b(?:password|passwd|db_pass|jwt_secret|secret_key|api_secret)\s*[:=]\s*['"]?)([^'"\s,;}{]{4,})(['"]?)/gi, "$1[SECRET_REDACTED]$3");
   masked = masked.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL_REDACTED]");
   masked = masked.replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, "[CPF_REDACTED]");
   return { masked };

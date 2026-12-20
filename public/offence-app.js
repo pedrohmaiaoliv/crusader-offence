@@ -456,9 +456,11 @@
                 const pr = await api("/api/v1/promote-grc", {
                   method: "POST",
                   body: JSON.stringify({
+                    id: f.id,
                     title: `[Red Team ${f.id}] ${f.title}`,
                     severity: f.severity,
                     owasp: f.owasp,
+                    cve_id: f.cve_id || undefined,
                     evidence: f.evidence,
                     remediation: f.remediation,
                   }),
@@ -486,7 +488,7 @@
                   try {
                     const res = await api("/api/v1/history/" + encodeURIComponent(report.scan_id) + "/retest", {
                       method: "POST",
-                      body: JSON.stringify({ finding_id: f.id, status: stKey }),
+                      body: JSON.stringify({ finding_uid: f.finding_uid || f.id, finding_id: f.id, status: stKey }),
                     });
                     if (res.report) renderReport(res.report);
                     showToast("Reteste registrado (" + f.id + " → " + stKey + ")", "ok");
@@ -1089,6 +1091,8 @@
           kpiRow.appendChild(span("Achados Mitigados (Reteste): " + (red.mitigated_findings || 0) + "/" + (red.total_findings || 0), "badge sev-low"));
           if (data.blue_matrix) {
             kpiRow.appendChild(span("SOC Detecção Live: " + (blue.live_detection_rate_pct ?? 0) + "% (" + (blue.validated_live ?? 0) + "/" + (blue.total_rules ?? 14) + ")", "badge sev-info"));
+            const blindCount = (data.exposed_and_blind || []).length;
+            kpiRow.appendChild(span("EXPOSED & BLIND (Red✗Blue): " + blindCount, "badge " + (blindCount > 0 ? "sev-critical" : "sev-low")));
             kpiRow.appendChild(span("Gaps Blue: " + (blue.non_detection_gaps ?? 0), "badge sev-high"));
             kpiRow.appendChild(span("Riscos Promovidos GRC: " + (blue.promoted_red_risks_in_grc ?? 0), "badge sev-medium"));
           }
@@ -1101,11 +1105,19 @@
           for (const item of matrix) {
             const row = document.createElement("div");
             row.className = "row-item";
+            if (item.purple_quadrant === "EXPOSED_AND_BLIND") {
+              row.style.borderColor = "rgba(244,63,94,0.75)";
+            }
             const top = document.createElement("div");
             top.className = "chip-row";
             const cls = item.status === "VALIDATED_LIVE" ? "sev-low" : item.status === "SIMULATOR_ONLY" ? "sev-medium" : "sev-critical";
             const lbl = item.status === "VALIDATED_LIVE" ? "DETECTADO LIVE" : item.status === "SIMULATOR_ONLY" ? "SÓ SIMULADOR" : "GAP / NÃO VALIDADO";
             top.appendChild(span(lbl, "badge " + cls));
+            if (item.purple_quadrant === "EXPOSED_AND_BLIND") {
+              top.appendChild(span("🚨 EXPOSED & BLIND (" + item.red_open_count + " Red aberto)", "badge sev-critical"));
+            } else if (item.purple_quadrant === "EXPOSED_AND_DETECTED") {
+              top.appendChild(span("✓ RED×BLUE COBERTO (" + item.red_exposed_count + " Red)", "badge sev-low"));
+            }
             top.appendChild(span(item.rule_id + " · " + item.technique_id, "badge sev-info"));
             top.appendChild(span(item.framework + " · " + item.sensor_family, "badge sev-ai"));
             const t = document.createElement("strong");
@@ -1115,7 +1127,7 @@
             const meta = document.createElement("div");
             meta.className = "muted mono";
             meta.style.marginTop = "3px";
-            meta.textContent = "Live: " + item.live_detections + " · Sim: " + item.simulator_detections + " · Casos resolvidos: " + item.cases_resolved + "/" + item.cases_opened + (item.avg_mttd_seconds != null ? " · MTTD " + item.avg_mttd_seconds + "s" : "");
+            meta.textContent = "Blue Live: " + item.live_detections + " · Red Abertos: " + (item.red_open_count || 0) + " · Casos resolvidos: " + item.cases_resolved + "/" + item.cases_opened + (item.avg_mttd_seconds != null ? " · MTTD " + item.avg_mttd_seconds + "s" : "");
             row.appendChild(meta);
             rowsBox.appendChild(row);
           }

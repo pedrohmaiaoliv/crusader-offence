@@ -7,6 +7,7 @@ const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const TOTP_STEP_SEC = 30;
 const TOTP_DIGITS = 6;
 const usedStepsMemory = new Map();
+const lastAcceptedStepMemory = new Map();
 
 export function base32Encode(bytes) {
   const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -123,7 +124,12 @@ export async function verifyTotpCode(
   }
 
   const replayKey = `${replayNamespace}:${matchedStep}:${code}`;
+  const lastStepKey = `${replayNamespace}:last_step`;
   const nowMs = Date.now();
+  const memLastStep = lastAcceptedStepMemory.get(lastStepKey);
+  if (typeof memLastStep === "number" && matchedStep <= memLastStep) {
+    return { valid: false, reason: "totp_replay_detected" };
+  }
   const memExp = usedStepsMemory.get(replayKey);
   if (memExp && memExp > nowMs) {
     return { valid: false, reason: "totp_replay_detected" };
@@ -133,17 +139,26 @@ export async function verifyTotpCode(
       if (exp <= nowMs) usedStepsMemory.delete(k);
     }
   }
+  const ttlSec = Math.max(60, periodSec * (windowSteps * 2 + 4));
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
     try {
       const kvKey = `totp:used:${replayKey}`;
-      const seen = await kv.get(kvKey);
-      if (seen) return { valid: false, reason: "totp_replay_detected" };
-      await kv.put(kvKey, "1", { expirationTtl: periodSec * (windowSteps * 2 + 2) });
+      const kvLastKey = `totp:last_step:${replayNamespace}`;
+      const [seen, kvLastRaw] = await Promise.all([kv.get(kvKey), kv.get(kvLastKey)]);
+      const kvLastStep = kvLastRaw !== null && kvLastRaw !== undefined ? Number(kvLastRaw) : null;
+      if (seen || (Number.isFinite(kvLastStep) && kvLastStep !== null && matchedStep <= kvLastStep)) {
+        return { valid: false, reason: "totp_replay_detected" };
+      }
+      await Promise.all([
+        kv.put(kvKey, "1", { expirationTtl: ttlSec }),
+        kv.put(kvLastKey, String(matchedStep), { expirationTtl: ttlSec }),
+      ]);
     } catch {
       // keep memory replay protection active
     }
   }
-  usedStepsMemory.set(replayKey, nowMs + periodSec * (windowSteps * 2 + 2) * 1000);
+  usedStepsMemory.set(replayKey, nowMs + ttlSec * 1000);
+  lastAcceptedStepMemory.set(lastStepKey, matchedStep);
 
   return { valid: true, step: matchedStep };
 }

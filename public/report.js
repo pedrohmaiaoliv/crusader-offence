@@ -27,6 +27,15 @@
     "TLP:RED": { bg: "#fee2e2", fg: "#991b1b" },
   };
 
+  async function computeSha256Hex(text) {
+    try {
+      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text || "")));
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null;
+    }
+  }
+
   function openPrintableReport(title, subtitle, kpis, sectionsHtml, footerHash, tlp = "TLP:AMBER") {
     const tlpStyle = TLP_COLORS[tlp] || TLP_COLORS["TLP:AMBER"];
     const html = `<!doctype html>
@@ -74,7 +83,7 @@
   </div>
   ${sectionsHtml}
   <div class="foot">
-    Gerado por Crusader SOC (ISO/IEC 27001 · 42001 · 27090:2026 · LGPD) · UTC: ${escHtml(new Date().toISOString())}${footerHash ? ` · SHA-256: ${escHtml(footerHash)}` : ""}
+    Gerado por Crusader Offence · Suíte Crusader (OWASP · MITRE ATT&amp;CK/ATLAS · ISO/IEC 27001/42001 · LGPD) · UTC: ${escHtml(new Date().toISOString())}${footerHash ? ` · SHA-256: ${escHtml(footerHash)}` : ""}
   </div>
 </body>
 </html>`;
@@ -84,7 +93,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  function exportPentestPdf(report) {
+  async function exportPentestPdf(report) {
     if (!report) return;
     const chainRows = (report.attack_chains || [])
       .map(
@@ -105,8 +114,11 @@
       .map(
         (f) => {
           const rtSt = RETEST_LABELS[f.retest_status || "open"] || "ABERTO";
-          const rtNote = f.retest_evidence ? `<br/><small>Reteste: ${escHtml(f.retest_evidence)}</small>` : "";
-          return `<tr><td><span class="sev sev-${escHtml(f.severity)}">${escHtml(f.severity)}</span><br/><small>${escHtml(f.verification_status || "LIKELY")} (${escHtml(f.evidence_score ?? 75)}%)</small><br/><strong>${escHtml(rtSt)}</strong></td>` +
+          const rtMeta = f.retested_by || f.retested_at
+            ? `<br/><small>Por: ${escHtml(f.retested_by || "-")} · ${escHtml(String(f.retested_at || "").slice(0, 19))}Z</small>`
+            : "";
+          const rtNote = f.retest_evidence ? `<br/><small>Evidência Reteste: ${escHtml(f.retest_evidence)}</small>` : "";
+          return `<tr><td><span class="sev sev-${escHtml(f.severity)}">${escHtml(f.severity)}</span><br/><small>${escHtml(f.verification_status || "LIKELY")} (${escHtml(f.evidence_score ?? 75)}%)</small><br/><strong>${escHtml(rtSt)}</strong>${rtMeta}</td>` +
           `<td><strong>${escHtml(f.id)}</strong><br/>${escHtml(f.owasp)}</td>` +
           `<td><strong>${escHtml(f.title)}</strong><br/><code>${escHtml(f.evidence)}</code>${rtNote}</td>` +
           `<td>${escHtml(f.remediation)}</td></tr>`;
@@ -154,9 +166,26 @@
 
     const rtSum = report.retest_summary || {};
     const mitigatedTxt = rtSum.retested_count ? ` · ${rtSum.mitigated || 0} mitigado(s)` : "";
+    const engTxt = report.engagement_context?.name
+      ? ` · RoE: ${report.engagement_context.name} (${report.engagement_context.authorized_by || "autorizado"})`
+      : "";
+    const digest = await computeSha256Hex(
+      JSON.stringify({
+        scan_id: report.scan_id,
+        target: report.target,
+        score: report.score,
+        tlp: report.tlp || "TLP:AMBER",
+        executed_at: report.executed_at,
+        findings: (report.findings || []).map((f) => ({
+          uid: f.finding_uid || f.id,
+          sev: f.severity,
+          retest: f.retest_status || "open",
+        })),
+      })
+    );
     openPrintableReport(
       `Laudo Executivo de Pentest (${String(report.scan_type || "DAST").toUpperCase()})`,
-      `Alvo autorizado: ${report.target} · Scan ID: ${report.scan_id}${mitigatedTxt}`,
+      `Alvo autorizado: ${report.target} · Scan ID: ${report.scan_id}${engTxt}${mitigatedTxt}`,
       [
         { label: "Nota (Grade)", value: report.grade },
         { label: "Score", value: `${report.score}/100` },
@@ -164,7 +193,7 @@
         { label: "Críticos / Altos", value: (report.findings || []).filter((f) => f.severity === "critical" || f.severity === "high").length },
       ],
       sections,
-      report.scan_id,
+      digest || report.scan_id,
       report.tlp || "TLP:AMBER"
     );
   }

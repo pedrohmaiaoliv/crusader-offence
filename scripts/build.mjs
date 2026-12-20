@@ -76,6 +76,7 @@ const workerConfig = {
     INTERNAL_BRIDGE_SECRET: { type: "secret" },
     OWNERSHIP_HMAC_SECRET: { type: "secret" },
     TOTP_MFA_SECRET: { type: "secret" },
+    SESSION_SIGNING_SECRET: { type: "secret" },
   },
   manifest: {
     type: "complete",

@@ -185,15 +185,45 @@ export async function verifyCfAccessJwt(token, env) {
   }
 }
 
+function resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified = false) {
+  if (typeof secretOrEnv === "string") {
+    if (!secretOrEnv || secretOrEnv.length < 16) return null;
+    if (mfaVerified) return null; // Never sign mfa=true cookie with static Factor-1 string alone
+    return `off.sess.std.v2|${secretOrEnv}`;
+  }
+  const env = secretOrEnv || {};
+  const baseSecret =
+    (typeof env.SESSION_SIGNING_SECRET === "string" && env.SESSION_SIGNING_SECRET.length >= 16 && env.SESSION_SIGNING_SECRET) ||
+    (typeof env.INTERNAL_BRIDGE_SECRET === "string" && env.INTERNAL_BRIDGE_SECRET.length >= 16 && env.INTERNAL_BRIDGE_SECRET) ||
+    (typeof env.OWNERSHIP_HMAC_SECRET === "string" && env.OWNERSHIP_HMAC_SECRET.length >= 16 && env.OWNERSHIP_HMAC_SECRET) ||
+    (typeof env.OPERATOR_ACCESS_KEY === "string" && env.OPERATOR_ACCESS_KEY.length >= 16 ? `legacy-op:${env.OPERATOR_ACCESS_KEY}` : null);
+  if (!baseSecret) return null;
+  if (mfaVerified) {
+    const totpSecret = typeof env.TOTP_MFA_SECRET === "string" ? env.TOTP_MFA_SECRET.trim() : "";
+    if (totpSecret.length < 16) return null;
+    return `off.sess.mfa.v2|${baseSecret}|${totpSecret}`;
+  }
+  return `off.sess.std.v2|${baseSecret}`;
+}
+
 export async function createOperatorSessionCookie(
   actor,
-  secret,
+  secretOrEnv,
   isHttps = true,
   { mfa = false, mfa_at = null } = {}
 ) {
   const now = Math.floor(Date.now() / 1000);
   const mfaVerified = Boolean(mfa);
+  const signingKey = resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified);
+  if (!signingKey) {
+    throw new Error(
+      mfaVerified
+        ? "Cannot sign MFA cookie without SESSION_SIGNING_SECRET and TOTP_MFA_SECRET"
+        : "Session signing secret not configured"
+    );
+  }
   const payload = {
+    v: 2,
     sub: actor.subject_id || "operator",
     email: actor.email || "operator@crusader-offence.local",
     role: "red_team_lead",
@@ -203,7 +233,8 @@ export async function createOperatorSessionCookie(
     exp: now + SESSION_TTL_SEC,
   };
   const encoded = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
-  const sig = await hmacSha256B64Url(secret, `sess.v1.${encoded}`);
+  const scopeTag = mfaVerified ? "mfa" : "std";
+  const sig = await hmacSha256B64Url(signingKey, `sess.v2.${scopeTag}.${encoded}`);
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encoded}.${sig}`,
     "Path=/",
@@ -242,21 +273,27 @@ export async function verifyOperatorSession(request, env) {
     }
   }
 
-  // 2. Check signed HttpOnly cookie
+  // 2. Check signed HttpOnly cookie (factor-separated signing keys: MFA cookies require TOTP_MFA_SECRET!)
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw || !raw.includes(".")) return null;
   const [encoded, sig] = raw.split(".", 2);
   if (!encoded || !sig) return null;
-  const expected = await hmacSha256B64Url(secret, `sess.v1.${encoded}`);
-  if (!(await timingSafeEqualStr(sig, expected))) return null;
 
   try {
     const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(encoded)));
     const now = Math.floor(Date.now() / 1000);
     if (!payload?.exp || payload.exp < now) return null;
+
+    const claimedMfa = payload.mfa === true;
+    const signingKey = resolveOffenceSessionSigningKey(env, claimedMfa);
+    if (!signingKey) return null;
+    const scopeTag = claimedMfa ? "mfa" : "std";
+    const expected = await hmacSha256B64Url(signingKey, `sess.v2.${scopeTag}.${encoded}`);
+    if (!(await timingSafeEqualStr(sig, expected))) return null;
+
     const mfaAge =
-      payload.mfa === true && typeof payload.mfa_at === "number" ? now - payload.mfa_at : Infinity;
+      claimedMfa && typeof payload.mfa_at === "number" ? now - payload.mfa_at : Infinity;
     const mfaOk = mfaAge >= -5 && mfaAge <= 900;
     return {
       authenticated: true,
@@ -275,11 +312,24 @@ export async function verifyOperatorSession(request, env) {
 }
 
 export async function resolveActor(request, env) {
-  // 1. Cryptographically verified Cloudflare Access JWT (NEVER trust raw email header alone!)
+  // 1. Cryptographically verified Cloudflare Access JWT (merge TOTP Step-Up cookie if JWT lacked MFA)
   const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
   if (jwt) {
     const cfActor = await verifyCfAccessJwt(jwt, env);
-    if (cfActor) return cfActor;
+    if (cfActor) {
+      if (!cfActor.mfa_verified) {
+        const opStepUp = await verifyOperatorSession(request, env);
+        if (opStepUp?.mfa_verified) {
+          return {
+            ...cfActor,
+            mfa_verified: true,
+            step_up_method: opStepUp.step_up_method || "totp_rfc6238",
+            step_up_expires_in_sec: opStepUp.step_up_expires_in_sec ?? null,
+          };
+        }
+      }
+      return cfActor;
+    }
   }
 
   // 2. Cryptographically signed Operator Session Cookie or Bearer Key
@@ -372,8 +422,9 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
       if (exp <= nowMs) probeNonceCache.delete(k);
     }
   }
-  const isMutatingProbeReq = request.method.toUpperCase() !== "GET";
-  if (env?.TI_KV && nonceRaw && isMutatingProbeReq) {
+  // Anti-replay enforcement: memory on all requests + KV persistence on job-result writes (skip KV nonce write on periodic heartbeat/poll to stay within Free Tier 1k KV writes/day!)
+  const isCriticalProbeWrite = request.method.toUpperCase() !== "GET" && pathname !== "/api/v1/probes/register" && pathname !== "/api/v1/probes/poll";
+  if (env?.TI_KV && nonceRaw && isCriticalProbeWrite) {
     try {
       const kvKey = `probe:nonce:${replayToken}`;
       const existing = await env.TI_KV.get(kvKey);
@@ -396,16 +447,27 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
   };
 }
 
-export async function signPurpleBridgeHeaders(actor, bodyText, secret) {
+export async function signPurpleBridgeHeaders(
+  actor,
+  bodyText,
+  secret,
+  { method = "POST", pathname = "/api/v2/pentest/promote-risk", nonce = null } = {}
+) {
   const ts = String(Math.floor(Date.now() / 1000));
   const sub = String(actor?.subject_id || actor?.email || "red_team").replace(/[^a-zA-Z0-9._@:-]/g, "").slice(0, 64);
   const role = "grc_officer";
+  const reqNonce = String(nonce || crypto.randomUUID().replace(/-/g, ""));
+  const upperMethod = String(method || "POST").toUpperCase();
   const bodyHash = await sha256Hex(bodyText || "");
-  const sig = await hmacSha256B64Url(secret, `bridge.v1.${role}.${sub}.${ts}.${bodyHash}`);
+  const sig = await hmacSha256B64Url(
+    secret,
+    `bridge.v2.${role}.${sub}.${ts}.${reqNonce}.${upperMethod}.${pathname}.${bodyHash}`
+  );
   return {
     "Content-Type": "application/json",
     "X-Crusader-Bridge-Actor": `${role}:${sub}`,
     "X-Crusader-Bridge-Ts": ts,
+    "X-Crusader-Bridge-Nonce": reqNonce,
     "X-Crusader-Bridge-Sig": sig,
   };
 }
