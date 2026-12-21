@@ -221,14 +221,18 @@ export function parseNmapXml(xmlText) {
 export function parseNucleiJson(rawText) {
   const txt = String(rawText || "").trim();
   let items = [];
-  if (txt.startsWith("[")) {
-    items = JSON.parse(txt);
-  } else {
-    items = txt
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => JSON.parse(l));
+  try {
+    if (txt.startsWith("[")) {
+      items = JSON.parse(txt);
+    } else {
+      items = txt
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
+    }
+  } catch {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "JSON/JSONL Nuclei inválido");
   }
   if (!Array.isArray(items) || items.length === 0) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Nenhum achado Nuclei válido encontrado");
@@ -718,6 +722,9 @@ function isValidPrivateRfc1918Target(target) {
   }
   const singleOrRange = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-(\d{1,3})|\/(\d{1,2}))?$/.exec(s);
   if (!singleOrRange) return false;
+  if ([singleOrRange[1], singleOrRange[2], singleOrRange[3], singleOrRange[4]].some((seg) => seg.length > 1 && seg.startsWith("0"))) {
+    return false;
+  }
   const a = Number(singleOrRange[1]);
   const b = Number(singleOrRange[2]);
   const c = Number(singleOrRange[3]);

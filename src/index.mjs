@@ -78,6 +78,12 @@ function parseJsonStrict(rawText) {
   }
 }
 
+const bearerFailLockout = new Map();
+
+function isValidOptScore(v) {
+  return v !== null && v !== undefined && v !== "" && typeof v !== "boolean" && Number.isFinite(Number(v));
+}
+
 async function pushOffenceSummaryToSoc(env, actorObj) {
   if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") return;
   if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) return;
@@ -85,7 +91,7 @@ async function pushOffenceSummaryToSoc(env, actorObj) {
     const hist = await listPentestHistory(env);
     const list = Array.isArray(hist?.scans) ? hist.scans : [];
     if (!list.length) return;
-    const validScores = list.map((s) => Number(s?.score)).filter((n) => Number.isFinite(n));
+    const validScores = list.filter((s) => isValidOptScore(s?.score)).map((s) => Number(s.score));
     const avgScore = validScores.length
       ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
       : null;
@@ -93,7 +99,7 @@ async function pushOffenceSummaryToSoc(env, actorObj) {
     const payloadText = JSON.stringify({
       scans_count: list.length,
       avg_score: avgScore,
-      latest_score: Number.isFinite(Number(latest?.score)) ? Number(latest.score) : null,
+      latest_score: isValidOptScore(latest?.score) ? Number(latest.score) : null,
       latest_grade: latest?.grade || null,
       latest_target: latest?.target || null,
       open_critical_findings: list.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
@@ -174,6 +180,8 @@ export default {
         if (!provided || !(await timingSafeEqualStr(provided, expectedKey))) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Chave de acesso de operador inválida");
         }
+        const email = String(body?.email || "operator@crusader-offence").replace(/[^a-zA-Z0-9._@+-]/g, "").slice(0, 80) || "operator@crusader-offence";
+        const actorObj = { subject_id: email.split("@")[0] || "operator", email, role: "red_team_lead" };
         const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
         let mfaVerified = false;
         let mfaAt = null;
@@ -182,7 +190,7 @@ export default {
             throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
           }
           const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-            replayNamespace: "offence-totp",
+            replayNamespace: `offence-totp:${String(actorObj.subject_id || "op").slice(0, 48)}`,
             kv: env?.TI_KV,
           });
           if (!totpCheck.valid) {
@@ -191,8 +199,6 @@ export default {
           mfaVerified = true;
           mfaAt = Math.floor(Date.now() / 1000);
         }
-        const email = String(body?.email || "operator@crusader-offence").replace(/[^a-zA-Z0-9._@+-]/g, "").slice(0, 80) || "operator@crusader-offence";
-        const actorObj = { subject_id: email.split("@")[0] || "operator", email, role: "red_team_lead" };
         const cookie = await createOperatorSessionCookie(actorObj, env, url.protocol === "https:", {
           mfa: mfaVerified,
           mfa_at: mfaAt,
@@ -226,18 +232,24 @@ export default {
         const body = await request.json().catch(() => ({}));
         const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
         const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-          replayNamespace: "offence-totp",
+          replayNamespace: `offence-totp:${String(currentActor.subject_id || "op").slice(0, 48)}`,
           kv: env?.TI_KV,
         });
         if (!totpCheck.valid) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
         }
         const nowSec = Math.floor(Date.now() / 1000);
+        const isCfSso = currentActor.auth_mode === "cf_access_sso";
         const cookie = await createOperatorSessionCookie(
           { subject_id: currentActor.subject_id, email: currentActor.email || "operator@crusader-offence", role: currentActor.role },
           env,
           url.protocol === "https:",
-          { mfa: true, mfa_at: nowSec }
+          {
+            mfa: true,
+            mfa_at: nowSec,
+            scope: isCfSso ? "cf_access_step_up" : "operator",
+            ttlSec: isCfSso ? 900 : undefined,
+          }
         );
         return jsonRes(
           { ok: true, authenticated: true, mfa_verified: true, step_up_method: "totp_rfc6238", step_up_expires_in_sec: 900 },
@@ -291,9 +303,9 @@ export default {
             return jsonRes({ ok: true, job: failedJob });
           }
           const report = runInternalImport(body, { authCtx: probeActor });
-          // Validate job state & ownership first, then persist report BEFORE marking job completed
+          // Validate job state & ownership first, then persist report BEFORE marking job completed (strictWrite protects against KV 429)
           const job = await completeProbeJob(env, jobResM[1], report, probeActor.probe_id, () =>
-            saveScanHistory(env, report)
+            saveScanHistory(env, report, { strictWrite: true })
           );
           if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc(env, probeActor));
           return jsonRes({ ok: true, job, scan_id: report.scan_id });
@@ -302,17 +314,20 @@ export default {
 
       // Least-privilege LAN Agent import route: accepts dedicated AGENT_IMPORT_TOKEN ONLY on /api/v1/internal/import
       if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
-        const importAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `import:${clientIp}`, 20);
-        if (!importAllowed) {
-          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de importações excedido" } }, 429);
-        }
         const resolved = await resolveActor(request, env);
         const importActor = resolved.authenticated ? resolved : await verifyAgentImportToken(request, env);
         if (!importActor || !importActor.authenticated) {
+          const importFailAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `import-fail:${clientIp}`, 10);
+          if (!importFailAllowed) {
+            return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de tentativas de importação excedido" } }, 429);
+          }
           throw new AppError(
             ERROR_CODES.UNAUTHENTICATED,
             "Autenticação obrigatória (Sessão Operador ou AGENT_IMPORT_TOKEN dedicado)"
           );
+        }
+        if (!checkRateLimit(`import-ok:${importActor.subject_id || clientIp}`, 30)) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de importações excedido" } }, 429);
         }
         const body = await request.json().catch(() => ({}));
         const report = runInternalImport(body, { authCtx: importActor });
@@ -321,16 +336,33 @@ export default {
         return jsonRes(report);
       }
 
-      // Rate limit Bearer token brute-force attempts BEFORE validating OPERATOR_ACCESS_KEY
-      if ((request.headers.get("Authorization") || "").startsWith("Bearer ")) {
-        const bearerAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `bearer:${clientIp}`, 30);
-        if (!bearerAllowed) {
-          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de autenticação Bearer excedido" } }, 429);
+      // Check prior Bearer failure lockout BEFORE validating token; only charge AUTH_LIMITER on FAILED Bearer auth!
+      // Prevents valid Bearer clients (e.g. 2s job polling = 30 req/min) from hitting false HTTP 429 on 10/60s AUTH_LIMITER!
+      const hasBearerHdr = (request.headers.get("Authorization") || "").startsWith("Bearer ");
+      if (hasBearerHdr) {
+        const lockedUntil = bearerFailLockout.get(clientIp);
+        if (lockedUntil && lockedUntil > Date.now()) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Muitas tentativas inválidas de autenticação Bearer. Aguarde 1 minuto." } }, 429);
         }
+        if (lockedUntil) bearerFailLockout.delete(clientIp);
       }
 
       // Human / Operator identity resolution (fail-closed!)
       const actor = await resolveActor(request, env);
+
+      if (hasBearerHdr && !actor.authenticated) {
+        const bearerFailAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `bearer-fail:${clientIp}`, 10);
+        if (!bearerFailAllowed) {
+          const nowMs = Date.now();
+          bearerFailLockout.set(clientIp, nowMs + 60_000);
+          if (bearerFailLockout.size > 1000) {
+            for (const [k, exp] of bearerFailLockout.entries()) {
+              if (exp <= nowMs) bearerFailLockout.delete(k);
+            }
+          }
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de tentativas inválidas de Bearer excedido" } }, 429);
+        }
+      }
 
       if (url.pathname === "/api/v1/me" && request.method === "GET") {
         return jsonRes({
@@ -608,26 +640,35 @@ export default {
           isAtlasTech(id) ? /^AML\.T\d{4}\.\d{3}$/i.test(id) : /^T\d{4}\.\d{3}$/i.test(id);
         const matchedRedTechniques = new Set();
 
-        const matchRedStatsForTechnique = (blueTechId) => {
-          const bt = String(blueTechId || "").toUpperCase();
-          const btAtlas = isAtlasTech(bt);
-          const btIsSub = isSubtechnique(bt);
+        const matchRedStatsForTechnique = (blueTechId, extraTechs = []) => {
+          const blueList = [blueTechId, ...(Array.isArray(extraTechs) ? extraTechs : [])]
+            .filter(Boolean)
+            .map((t) => String(t).toUpperCase());
           let total = 0;
           let open = 0;
           let mitigated = 0;
-          for (const [rt, st] of redTechStats.entries()) {
-            const rtAtlas = isAtlasTech(rt);
-            if (btAtlas !== rtAtlas) continue;
-            const rtIsSub = isSubtechnique(rt);
-            const isMatch =
-              rt === bt ||
-              (!btIsSub && rt.startsWith(`${bt}.`)) ||
-              (!rtIsSub && bt.startsWith(`${rt}.`));
-            if (isMatch) {
-              matchedRedTechniques.add(rt);
-              total += st.total;
-              open += st.open;
-              mitigated += st.mitigated;
+          const seenRt = new Set();
+          for (const bt of blueList) {
+            const btAtlas = isAtlasTech(bt);
+            const btIsSub = isSubtechnique(bt);
+            for (const [rt, st] of redTechStats.entries()) {
+              if (seenRt.has(rt)) continue;
+              const rtAtlas = isAtlasTech(rt);
+              if (btAtlas !== rtAtlas) continue;
+              const rtIsSub = isSubtechnique(rt);
+              // Prevent generic honeytoken parent T1078 (SIGMA-03) from absorbing unrelated T1078.xxx subtechniques
+              const allowParentAbsorb = bt !== "T1078" && rt !== "T1078";
+              const isMatch =
+                rt === bt ||
+                (allowParentAbsorb && !btIsSub && rt.startsWith(`${bt}.`)) ||
+                (allowParentAbsorb && !rtIsSub && bt.startsWith(`${rt}.`));
+              if (isMatch) {
+                seenRt.add(rt);
+                matchedRedTechniques.add(rt);
+                total += st.total;
+                open += st.open;
+                mitigated += st.mitigated;
+              }
             }
           }
           return { total, open, mitigated };
@@ -668,7 +709,7 @@ export default {
         const exposedAndBlind = [];
         if (socMatrix && Array.isArray(socMatrix.matrix)) {
           socMatrix.matrix = socMatrix.matrix.map((row) => {
-            const redMatch = matchRedStatsForTechnique(row.technique_id);
+            const redMatch = matchRedStatsForTechnique(row.technique_id, row.extra_techniques);
             const blueDetectedLive = Number(row.live_detections || 0) > 0;
             let purpleQuadrant = "UNVALIDATED_GAP";
             if (redMatch.open > 0 && !blueDetectedLive) {
@@ -681,7 +722,7 @@ export default {
                 red_open_exposures: redMatch.open,
                 blue_live_detections: 0,
               });
-            } else if (redMatch.total > 0 && blueDetectedLive) {
+            } else if (redMatch.open > 0 && blueDetectedLive) {
               purpleQuadrant = "EXPOSED_AND_DETECTED";
             } else if (blueDetectedLive) {
               purpleQuadrant = "VALIDATED_NO_OPEN_EXPOSURE";
@@ -713,7 +754,7 @@ export default {
           }
         }
 
-        scheduleSummarySync();
+        // NOTE: Do NOT call scheduleSummarySync() on GET (prevents KV + WORM write amplification on every UI refresh!)
 
         return jsonRes({
           ok: true,

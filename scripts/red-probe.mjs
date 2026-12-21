@@ -13,6 +13,7 @@ import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { signProbeHeaders } from "../src/auth.mjs";
+import { parseIpv4TargetBounds } from "../src/engagements.mjs";
 import { detectLocalSubnets, runLiveLocalPortScan } from "./local-server.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,22 +62,24 @@ function detectNmapInstalled() {
 }
 const HAS_NMAP = detectNmapInstalled();
 
-function isSafeRemoteLanTarget(target) {
+export function isSafeRemoteLanTarget(target, allowedPrefixes = ALLOWED_PREFIXES) {
   const s = String(target || "").trim().replace(/^\[|\]$/g, "");
-  const isV4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)[0-9./-]+$/.test(s);
-  const isV6Ula = /^(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+(?:\/128)?$/i.test(s);
-  if (!isV4 && !isV6Ula) return false;
-  if (ALLOWED_PREFIXES.length > 0) {
-    const allowed = ALLOWED_PREFIXES.some((rawP) => {
-      const p = rawP.trim();
+  // Strictly parse numeric IPv4/IPv6 bounds (rejects leading-zero octal IPv4 like 10.010.0.1!)
+  const targetBounds = parseIpv4TargetBounds(s, { minPrefix: 24, minIpv6Prefix: 128 });
+  if (!targetBounds) return false;
+  if (allowedPrefixes.length > 0) {
+    const allowed = allowedPrefixes.some((rawP) => {
+      const p = rawP.trim().replace(/^\[|\]$/g, "");
       if (!p) return false;
-      // Ensure dot/colon boundary so "10.1" never loosely matches "10.10.0.1",
-      // and a full 4-octet IPv4 allowlist ("192.168.1.10") can NEVER be expanded to a /24!
-      if (p.endsWith(".") || p.endsWith(":")) return s.startsWith(p);
-      if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(p)) {
-        return s === p || s === `${p}/32`;
+      // Exact numeric BigInt/Uint32 containment for CIDRs, ranges, single IPv4, and single IPv6/CIDR!
+      const allowBounds = parseIpv4TargetBounds(p, { minPrefix: 16, minIpv6Prefix: 48 });
+      if (allowBounds) {
+        return allowBounds.family === targetBounds.family && targetBounds.start >= allowBounds.start && targetBounds.end <= allowBounds.end;
       }
-      return s === p || s.startsWith(`${p}.`) || s.startsWith(`${p}:`);
+      if (targetBounds.family === "ipv4" && p.endsWith(".")) {
+        return s.startsWith(p);
+      }
+      return false;
     });
     if (!allowed) return false;
   }

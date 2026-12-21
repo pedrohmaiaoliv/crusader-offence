@@ -9,6 +9,8 @@ const memFallback = new Map();
 function ipToUint32(ip) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || "").trim());
   if (!m) return null;
+  // Reject leading-zero octets (e.g. 10.010.0.1) to prevent JS decimal vs Linux/macOS octal resolution mismatch
+  if ([m[1], m[2], m[3], m[4]].some((seg) => seg.length > 1 && seg.startsWith("0"))) return null;
   const octs = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
   if (octs.some((n) => n < 0 || n > 255)) return null;
   return (((octs[0] << 24) | (octs[1] << 16) | (octs[2] << 8) | octs[3]) >>> 0);
@@ -351,8 +353,9 @@ export async function toggleEngagementKillSwitch(env, engagementId, body, authCt
         for (const j of jobs) {
           const isActiveJob = j.status === "queued" || j.status === "running";
           const matchesBound = j.engagement_id === engagementId;
-          const matchesUnboundCidr = !j.engagement_id && j.target && cidrOverlapsAny(j.target, updated.allowed_cidrs);
-          if (isActiveJob && (matchesBound || matchesUnboundCidr)) {
+          // Abort ANY active job overlapping killed CIDRs — even if bound to another overlapping engagement (R-M2)!
+          const matchesOverlappingCidr = Boolean(j.target && cidrOverlapsAny(j.target, updated.allowed_cidrs));
+          if (isActiveJob && (matchesBound || matchesOverlappingCidr)) {
             const aborted = {
               ...j,
               status: "aborted_kill_switch",
@@ -448,6 +451,9 @@ export async function assertEngagementAllowsTarget(env, engagementId, { kind, ta
       );
     }
   }
+
+  // Always enforce global cross-engagement Kill Switch so a second overlapping engagement can NEVER bypass an emergency stop!
+  await assertNoActiveKillSwitchForTarget(env, { kind, target });
 
   return {
     engagement_id: eng.engagement_id,

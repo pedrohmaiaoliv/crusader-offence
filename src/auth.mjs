@@ -194,7 +194,8 @@ function resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified = false) {
     return `off.sess.std.v2|${secretOrEnv}`;
   }
   const env = secretOrEnv || {};
-  const isProd = String(env.ENV_MODE || "").toLowerCase() === "production";
+  // Fail-closed: default to production whenever ENV_MODE is omitted (never fall back to OWNERSHIP_HMAC_SECRET)
+  const isProd = String(env.ENV_MODE || "production").toLowerCase() !== "local-demo";
   const dedicatedSessionSecret =
     typeof env.SESSION_SIGNING_SECRET === "string" && env.SESSION_SIGNING_SECRET.length >= 16
       ? env.SESSION_SIGNING_SECRET
@@ -218,10 +219,12 @@ export async function createOperatorSessionCookie(
   actor,
   secretOrEnv,
   isHttps = true,
-  { mfa = false, mfa_at = null } = {}
+  { mfa = false, mfa_at = null, scope = "operator", ttlSec = SESSION_TTL_SEC } = {}
 ) {
   const now = Math.floor(Date.now() / 1000);
   const mfaVerified = Boolean(mfa);
+  const normalizedScope = scope === "cf_access_step_up" ? "cf_access_step_up" : "operator";
+  const effectiveTtl = normalizedScope === "cf_access_step_up" ? Math.min(900, Math.max(60, Number(ttlSec) || 900)) : Math.max(60, Number(ttlSec) || SESSION_TTL_SEC);
   const signingKey = resolveOffenceSessionSigningKey(secretOrEnv, mfaVerified);
   if (!signingKey) {
     throw new AppError(
@@ -233,13 +236,14 @@ export async function createOperatorSessionCookie(
   }
   const payload = {
     v: 2,
+    scope: normalizedScope,
     sub: actor.subject_id || "operator",
     email: actor.email || "operator@crusader-offence.local",
     role: "red_team_lead",
     mfa: mfaVerified,
     mfa_at: mfaVerified ? (typeof mfa_at === "number" ? mfa_at : now) : null,
     iat: now,
-    exp: now + SESSION_TTL_SEC,
+    exp: now + effectiveTtl,
   };
   const encoded = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
   const scopeTag = mfaVerified ? "mfa" : "std";
@@ -249,7 +253,7 @@ export async function createOperatorSessionCookie(
     "Path=/",
     "HttpOnly",
     "SameSite=Strict",
-    `Max-Age=${SESSION_TTL_SEC}`,
+    `Max-Age=${effectiveTtl}`,
   ];
   if (isHttps) attrs.push("Secure");
   return attrs.join("; ");
@@ -259,6 +263,47 @@ export function clearOperatorSessionCookie(isHttps = true) {
   const attrs = [`${SESSION_COOKIE_NAME}=`, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"];
   if (isHttps) attrs.push("Secure");
   return attrs.join("; ");
+}
+
+async function verifyOperatorCookieOnly(request, env, { allowStepUpScope = false } = {}) {
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const raw = cookies[SESSION_COOKIE_NAME];
+  if (!raw || !raw.includes(".")) return null;
+  const [encoded, sig] = raw.split(".", 2);
+  if (!encoded || !sig) return null;
+
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(encoded)));
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload?.exp || payload.exp < now) return null;
+    // CF Access Step-Up cookie MUST NEVER authenticate standalone without Cf-Access-Jwt-Assertion!
+    if (payload.scope === "cf_access_step_up" && !allowStepUpScope) return null;
+
+    const claimedMfa = payload.mfa === true;
+    const signingKey = resolveOffenceSessionSigningKey(env, claimedMfa);
+    if (!signingKey) return null;
+    const scopeTag = claimedMfa ? "mfa" : "std";
+    const expected = await hmacSha256B64Url(signingKey, `sess.v2.${scopeTag}.${encoded}`);
+    if (!(await timingSafeEqualStr(sig, expected))) return null;
+
+    const mfaAge =
+      claimedMfa && typeof payload.mfa_at === "number" ? now - payload.mfa_at : Infinity;
+    const mfaOk = mfaAge >= -5 && mfaAge <= 900;
+    return {
+      authenticated: true,
+      auth_mode: mfaOk ? "operator_totp" : "operator_session",
+      cookie_scope: payload.scope || "operator",
+      email: String(payload.email || "operator@crusader-offence"),
+      subject_id: String(payload.sub || "operator"),
+      role: "red_team_lead",
+      mfa_verified: mfaOk,
+      step_up_method: mfaOk ? "totp_rfc6238" : null,
+      step_up_expires_in_sec: mfaOk ? Math.max(0, 900 - Math.max(0, mfaAge)) : null,
+      logout_url: "/api/v1/auth/logout",
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyOperatorSession(request, env) {
@@ -283,52 +328,18 @@ export async function verifyOperatorSession(request, env) {
     }
   }
 
-  // 2. Check signed HttpOnly cookie (independent of OPERATOR_ACCESS_KEY so CF Access Step-Up TOTP also works!)
-  const cookies = parseCookies(request.headers.get("Cookie"));
-  const raw = cookies[SESSION_COOKIE_NAME];
-  if (!raw || !raw.includes(".")) return null;
-  const [encoded, sig] = raw.split(".", 2);
-  if (!encoded || !sig) return null;
-
-  try {
-    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(encoded)));
-    const now = Math.floor(Date.now() / 1000);
-    if (!payload?.exp || payload.exp < now) return null;
-
-    const claimedMfa = payload.mfa === true;
-    const signingKey = resolveOffenceSessionSigningKey(env, claimedMfa);
-    if (!signingKey) return null;
-    const scopeTag = claimedMfa ? "mfa" : "std";
-    const expected = await hmacSha256B64Url(signingKey, `sess.v2.${scopeTag}.${encoded}`);
-    if (!(await timingSafeEqualStr(sig, expected))) return null;
-
-    const mfaAge =
-      claimedMfa && typeof payload.mfa_at === "number" ? now - payload.mfa_at : Infinity;
-    const mfaOk = mfaAge >= -5 && mfaAge <= 900;
-    return {
-      authenticated: true,
-      auth_mode: mfaOk ? "operator_totp" : "operator_session",
-      email: String(payload.email || "operator@crusader-offence"),
-      subject_id: String(payload.sub || "operator"),
-      role: "red_team_lead",
-      mfa_verified: mfaOk,
-      step_up_method: mfaOk ? "totp_rfc6238" : null,
-      step_up_expires_in_sec: mfaOk ? Math.max(0, 900 - Math.max(0, mfaAge)) : null,
-      logout_url: "/api/v1/auth/logout",
-    };
-  } catch {
-    return null;
-  }
+  // 2. Check signed HttpOnly cookie (rejects cf_access_step_up cookies for standalone auth!)
+  return verifyOperatorCookieOnly(request, env, { allowStepUpScope: false });
 }
 
 export async function resolveActor(request, env) {
-  // 1. Cryptographically verified Cloudflare Access JWT (merge TOTP Step-Up cookie if JWT lacked MFA)
+  // 1. Cryptographically verified Cloudflare Access JWT (merge cookie-only TOTP Step-Up if JWT lacked MFA)
   const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
   if (jwt) {
     const cfActor = await verifyCfAccessJwt(jwt, env);
     if (cfActor) {
       if (!cfActor.mfa_verified) {
-        const opStepUp = await verifyOperatorSession(request, env);
+        const opStepUp = await verifyOperatorCookieOnly(request, env, { allowStepUpScope: true });
         const sameIdentity =
           opStepUp &&
           (opStepUp.subject_id === cfActor.subject_id ||

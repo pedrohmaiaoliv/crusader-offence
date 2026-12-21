@@ -28,9 +28,31 @@
           headers: { ...headers(), ...(opts.headers || {}) },
         });
         const data = await res.json().catch(() => ({}));
-        if (res.status === 401 && path !== "/api/v1/auth/login") {
+        if (res.status === 401 && path !== "/api/v1/auth/login" && path !== "/api/v1/auth/step-up") {
           const gate = el("auth-gate");
           if (gate) gate.style.display = "flex";
+        }
+        if (
+          res.status === 403 &&
+          data?.error?.code === "STEP_UP_REQUIRED" &&
+          path !== "/api/v1/auth/step-up" &&
+          !opts._retriedStepUp
+        ) {
+          const code = window.prompt("Operação sensível exige Step-Up 2FA (TOTP). Informe o código de 6 dígitos do seu autenticador:");
+          if (code && code.trim()) {
+            const stepRes = await fetch("/api/v1/auth/step-up", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { ...headers(), "Content-Type": "application/json" },
+              body: JSON.stringify({ totp_code: code.trim() }),
+            });
+            const stepData = await stepRes.json().catch(() => ({}));
+            if (!stepRes.ok) {
+              throw new Error(stepData?.error?.message || "Falha na verificação Step-Up 2FA");
+            }
+            showToast("Step-Up 2FA confirmado por 15 minutos!", "success");
+            return api(path, { ...opts, _retriedStepUp: true });
+          }
         }
         if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
         return data;
@@ -221,6 +243,15 @@
         showToast("Sessão encerrada", "info");
         await loadIdentity();
       });
+
+      if (el("user-logout-link")) {
+        el("user-logout-link").addEventListener("click", async (e) => {
+          e.preventDefault();
+          const href = el("user-logout-link").getAttribute("href") || "/cdn-cgi/access/logout";
+          try { await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" }); } catch {}
+          window.location.href = href;
+        });
+      }
 
       if (el("btn-clear-report")) {
         el("btn-clear-report").addEventListener("click", () => {

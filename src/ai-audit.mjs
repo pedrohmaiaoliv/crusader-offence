@@ -7,9 +7,9 @@ const SEVERITY_DEDUCTION = { critical: 25, high: 15, medium: 8, low: 3, info: 0 
 const DANGEROUS_TOOL_RE =
   /\b(?:shell_exec|bash|run_command|exec_command|terminal|powershell|cmd\.exe|sql_write|execute_sql|drop_table|delete_file|filesystem_write|write_file|iam_modify|deploy_prod|send_email_external)\b/i;
 const SECRET_VALUE_RE =
-  /(?:sk-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,})/i;
+  /(?:sk-[A-Za-z0-9_-]{18,}|AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/i;
 const SECRET_KEY_NAME_RE =
-  /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|SLACK_TOKEN|SLACK_BOT_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|DATABASE_URL|POSTGRES_URL|MONGO_URI|REDIS_URL|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i;
+  /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|HF_TOKEN|HUGGINGFACE_TOKEN|QDRANT_API_KEY|X-API-KEY|X_API_KEY|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|SLACK_TOKEN|SLACK_BOT_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|DATABASE_URL|POSTGRES_URL|MONGO_URI|REDIS_URL|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i;
 
 function computeAiGrade(findings) {
   let score = 100;
@@ -72,39 +72,58 @@ function isInsecurePlainHttpTransport(candidate) {
   }
 }
 
-function extractNpxPackageToken(cmd, args) {
-  const flagsWithValue = new Set(["-p", "--package", "-c", "--call", "--from", "--with", "--python", "--index-url"]);
+function extractRunnerPackages(rawCmd, rawArgs) {
+  let cmd = String(rawCmd || "").trim().toLowerCase().replace(/^.*[\\/]/, "");
+  let args = Array.isArray(rawArgs) ? rawArgs.map((a) => String(a || "").trim()).filter(Boolean) : [];
+  // Unwrap Windows shell wrappers (e.g. `cmd /c npx ...`, `powershell -c npx ...`)
+  if ((cmd === "cmd" || cmd === "cmd.exe" || cmd === "powershell" || cmd === "pwsh") && args.length >= 2) {
+    const runnerIdx = args.findIndex((a) => /^(?:npx|npx\.cmd|uvx|uvx\.exe|pnpx|bunx)$/i.test(a));
+    if (runnerIdx >= 0) {
+      cmd = args[runnerIdx].toLowerCase();
+      args = args.slice(runnerIdx + 1);
+    }
+  }
+  const normalizedCmd = cmd.replace(/\.(?:cmd|exe|bat)$/i, "");
+  if (!["npx", "uvx", "pnpx", "bunx"].includes(normalizedCmd)) return [];
+
+  const flagsWithPkg = new Set(["-p", "--package", "--from", "--with"]);
+  const flagsWithOtherVal = new Set(["-c", "--call", "--python", "--index-url"]);
+  const pkgs = [];
   let afterDoubleDash = false;
+  let positionalFound = false;
+
   for (let i = 0; i < args.length; i += 1) {
-    const a = String(args[i] || "").trim();
-    if (!a) continue;
+    const a = args[i];
     if (a === "--") {
-      // If no package was seen before "--" (e.g., `npx -y -- pkg`), the next non-path token IS the package
       afterDoubleDash = true;
       continue;
     }
     if (!afterDoubleDash) {
-      const eqMatch = /^(?:-p|--package|--from)=(.+)$/.exec(a);
+      const eqMatch = /^(?:-p|--package|--from|--with)=(.+)$/.exec(a);
       if (eqMatch) {
         const pkg = eqMatch[1].trim();
-        if (pkg && !pkg.startsWith("-")) return pkg;
+        if (pkg && !pkg.startsWith("-")) pkgs.push(pkg);
         continue;
       }
-      if (flagsWithValue.has(a)) {
-        if (a === "-p" || a === "--package" || a === "--from") {
-          const pkg = String(args[i + 1] || "").trim();
-          if (pkg && !pkg.startsWith("-")) return pkg;
-        }
+      if (flagsWithPkg.has(a)) {
+        const pkg = String(args[i + 1] || "").trim();
+        if (pkg && !pkg.startsWith("-")) pkgs.push(pkg);
+        i += 1;
+        continue;
+      }
+      if (flagsWithOtherVal.has(a)) {
         i += 1;
         continue;
       }
       if (a.startsWith("-")) continue;
     }
-    // Skip filesystem paths or URLs passed as arguments
     if (/^(?:\/|\.{1,2}[\\/]|~\/|[a-zA-Z]:[\\/])/.test(a)) continue;
-    return a;
+    if (!positionalFound) {
+      pkgs.push(a);
+      positionalFound = true;
+    }
   }
-  return null;
+  return pkgs.map((pkg) => ({ runner: normalizedCmd, pkg }));
 }
 
 function isPinnedPackageArg(arg) {
@@ -239,13 +258,11 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
         }
       }
 
-      // Supply-chain check per server (inspect ONLY the actual package token, ignoring flags & filesystem path args!)
-      const cmd = String(srv.command || "").trim().toLowerCase();
-      const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
-      if (cmd === "npx" || cmd === "uvx") {
-        const pkgToken = extractNpxPackageToken(cmd, args);
-        if (pkgToken && !isPinnedPackageArg(pkgToken)) {
-          unpinnedServers.push(`${srvName} (${cmd} ${pkgToken})`);
+      // Supply-chain check per server (handles npx, npx.cmd, cmd /c npx, uvx, pnpx, bunx & multiple -p/--with flags)
+      const runnerPkgs = extractRunnerPackages(srv.command, srv.args);
+      for (const { runner, pkg } of runnerPkgs) {
+        if (pkg && !isPinnedPackageArg(pkg)) {
+          unpinnedServers.push(`${srvName} (${runner} ${pkg})`);
         }
       }
 
@@ -257,6 +274,22 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
       if (badCandidate || srv.tls === false || srv.verify_ssl === false) {
         insecureTransports.push(`${srvName}: ${badCandidate || "tls=false"}`);
       }
+    }
+
+    // Also inspect top-level transport/endpoint/TLS settings outside mcpServers (R-M5)
+    const rootTransports = [
+      parsedJson.transport,
+      parsedJson.url,
+      parsedJson.endpoint,
+      parsedJson.llm_endpoint,
+      parsedJson.baseUrl,
+      parsedJson.base_url,
+    ]
+      .filter((v) => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim());
+    const badRootTransport = rootTransports.find((c) => isInsecurePlainHttpTransport(c));
+    if (badRootTransport || parsedJson.tls === false || parsedJson.verify_ssl === false) {
+      insecureTransports.push(`root: ${badRootTransport || "tls=false"}`);
     }
 
     // Also inspect top-level tools[] if present outside mcpServers (including OpenAI tools[].function.name)
@@ -458,6 +491,8 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
     );
   }
 
+  // Strip embedded credentials & query strings before persisting target URLs in reports/history (R-B5)
+  const sanitizedTargetUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;
   const findings = [];
   if (parsedUrl.protocol === "http:") {
     findings.push({
@@ -465,7 +500,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
       severity: "high",
       owasp: "OWASP LLM02 · A02:2021 Cryptographic Failures",
       title: "Endpoint de IA / MCP trafegando prompts e respostas em HTTP sem criptografia TLS",
-      evidence: parsedUrl.toString(),
+      evidence: sanitizedTargetUrl,
       remediation: "Force HTTPS com HSTS em toda comunicação com gateways de IA e servidores MCP.",
       verification_status: "CONFIRMED",
       evidence_score: 100,
@@ -507,7 +542,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
           severity: "critical",
           owasp: "OWASP LLM10 / LLM02 · MITRE ATLAS AML.T0040",
           title: `${p.label} (${p.path}) acessível SEM AUTENTICAÇÃO`,
-          evidence: `GET ${targetUrl} retornou HTTP 200 expondo metadados de modelos/coleções sem credencial`,
+          evidence: redactPii(`GET ${origin}${p.path} retornou HTTP 200 expondo metadados de modelos/coleções sem credencial`).masked,
           remediation: `Exija autenticação Bearer/mTLS/Cloudflare Access antes de expor ${p.path} e restrinja acesso à rede autorizada.`,
           verification_status: "CONFIRMED",
           evidence_score: 100,
@@ -518,6 +553,14 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // Never return a false Grade A+ (100/100) when 100% of probed paths were unreachable (R-M5)
+  if (baseStatus === null && testedPaths.every((p) => p.status === "unreachable")) {
+    throw new AppError(
+      ERROR_CODES.UPSTREAM_UNAVAILABLE,
+      `Endpoint de IA '${sanitizedTargetUrl}' inacessível em todos os caminhos testados — impossível atribuir nota sem conectividade.`
+    );
   }
 
   if (baseHeaders) {
@@ -532,7 +575,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
         severity: "low",
         owasp: "OWASP LLM10:2025 · Unbounded Consumption",
         title: "Endpoint respondeu 200 sem headers de Rate Limit visíveis (verificar proteção Denial of Wallet)",
-        evidence: `HTTP ${baseStatus} em ${parsedUrl.toString()} sem X-RateLimit-Limit / RateLimit-Limit`,
+        evidence: `HTTP ${baseStatus} em ${sanitizedTargetUrl} sem X-RateLimit-Limit / RateLimit-Limit`,
         remediation: "Configure Rate Limiting nativo na borda (Cloudflare Rate Limiting / AI Gateway) com limite de requisições e tokens por cliente.",
         verification_status: "LIKELY",
         evidence_score: 70,
@@ -544,7 +587,7 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
   return {
     scan_id: randomId("aiend"),
     scan_type: "ai_endpoint_audit",
-    target: parsedUrl.toString(),
+    target: sanitizedTargetUrl,
     ownership_status: ownershipStatus,
     engagement_context: engagementContext,
     http_status: baseStatus,
