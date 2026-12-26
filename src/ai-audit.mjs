@@ -508,6 +508,21 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
   }
 
   const origin = parsedUrl.origin;
+  const cleanBaseUrl = `${origin}${parsedUrl.pathname || "/"}`;
+  const effectiveFetch = async (targetUrl, init = {}) => {
+    try {
+      const u = new URL(String(targetUrl));
+      if (u.hostname === "crusader-soc.crusader-ciber.workers.dev" && env?.SOC_SVC && typeof env.SOC_SVC.fetch === "function") {
+        return await env.SOC_SVC.fetch(new Request(u.toString(), { method: init.method || "GET", headers: init.headers }));
+      }
+      if (u.hostname === "crusader-kingdom-of-ciber.crusader-ciber.workers.dev" && env?.KINGDOM_SVC && typeof env.KINGDOM_SVC.fetch === "function") {
+        return await env.KINGDOM_SVC.fetch(new Request(u.toString(), { method: init.method || "GET", headers: init.headers }));
+      }
+    } catch {
+      // fall through
+    }
+    return fetchImpl(targetUrl, init);
+  };
   const probePaths = [
     { path: parsedUrl.pathname || "/", label: "Endpoint Base", kind: "base" },
     { path: "/api/tags", label: "Ollama Model Catalog", kind: "ollama", sig: /"models"\s*:\s*\[/i },
@@ -523,8 +538,8 @@ export async function runAiEndpointAudit(env, body, { authCtx = {}, fetchImpl = 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const targetUrl = p.kind === "base" ? parsedUrl.toString() : `${origin}${p.path}`;
-      const res = await fetchImpl(targetUrl, {
+      const targetUrl = p.kind === "base" ? cleanBaseUrl : `${origin}${p.path}`;
+      const res = await effectiveFetch(targetUrl, {
         method: "GET",
         redirect: "manual",
         headers: { "User-Agent": "Crusader-Offence-AI-Auditor/1.0", Accept: "application/json, text/plain" },

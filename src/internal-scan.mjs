@@ -1,3 +1,4 @@
+import { ensureOffenceSchema, hasOffenceDb } from "./db.mjs";
 import { assertEngagementAllowsTarget, assertNoActiveKillSwitchForTarget, getEngagement } from "./engagements.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 
@@ -643,6 +644,20 @@ function cacheJobInMemory(job) {
 }
 
 export async function getProbeControlState(env) {
+  if (hasOffenceDb(env)) {
+    try {
+      await ensureOffenceSchema(env.OFFENCE_DB);
+      const row = await env.OFFENCE_DB
+        .prepare("SELECT enabled, updated_by, updated_at FROM offence_probe_control WHERE id = 1")
+        .first();
+      if (row) {
+        return { enabled: Number(row.enabled) !== 0, updated_by: row.updated_by || null, updated_at: row.updated_at || null };
+      }
+    } catch {
+      // fall through
+    }
+    return { enabled: true, updated_by: null, updated_at: null };
+  }
   if (!env?.TI_KV) return { enabled: true, updated_by: null, updated_at: null };
   try {
     const raw = await env.TI_KV.get(PROBE_CONTROL_KEY, "json");
@@ -659,6 +674,17 @@ export async function setProbeControlState(env, enabled, authCtx = {}) {
     updated_by: authCtx.email || authCtx.subject_id || "operator",
     updated_at: new Date().toISOString(),
   };
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    await env.OFFENCE_DB
+      .prepare(
+        `INSERT INTO offence_probe_control (id, enabled, updated_by, updated_at) VALUES (1, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+      )
+      .bind(state.enabled ? 1 : 0, state.updated_by, state.updated_at)
+      .run();
+    return state;
+  }
   if (env?.TI_KV) {
     await env.TI_KV.put(PROBE_CONTROL_KEY, JSON.stringify(state));
   }
@@ -666,7 +692,7 @@ export async function setProbeControlState(env, enabled, authCtx = {}) {
 }
 
 export async function registerProbeHeartbeat(env, body) {
-  if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
+  if (!hasOffenceDb(env) && !env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "OFFENCE_DB e TI_KV indisponíveis");
   const probeId = String(body?.probe_id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
   if (!probeId) throw new AppError(ERROR_CODES.VALIDATION_ERROR, "probe_id obrigatório");
   const nowIso = new Date().toISOString();
@@ -679,6 +705,18 @@ export async function registerProbeHeartbeat(env, body) {
     last_seen_at: nowIso,
   };
   memoryProbes.set(probeId, entry);
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    // D1 row upsert: 0 KV writes/day (saves 288 KV writes/day per Red Probe!)
+    await env.OFFENCE_DB
+      .prepare(
+        `INSERT INTO offence_probes (probe_id, hostname, last_seen_at, data_json) VALUES (?, ?, ?, ?)
+         ON CONFLICT(probe_id) DO UPDATE SET hostname = excluded.hostname, last_seen_at = excluded.last_seen_at, data_json = excluded.data_json`
+      )
+      .bind(probeId, entry.hostname, nowIso, JSON.stringify(entry))
+      .run();
+    return entry;
+  }
   try {
     const prev = (await env.TI_KV.get(PROBES_INDEX_KEY, "json")) || [];
     const list = Array.isArray(prev) ? prev.filter((p) => p.probe_id !== probeId) : [];
@@ -693,6 +731,23 @@ export async function registerProbeHeartbeat(env, body) {
 
 export async function listProbes(env) {
   const control = await getProbeControlState(env);
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const res = await env.OFFENCE_DB
+      .prepare("SELECT data_json FROM offence_probes ORDER BY last_seen_at DESC LIMIT 30")
+      .all();
+    const nowMs = Date.now();
+    const probes = (res?.results || [])
+      .map((r) => {
+        try { return JSON.parse(r.data_json); } catch { return null; }
+      })
+      .filter(Boolean)
+      .map((p) => {
+        const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));
+        return { ...p, age_seconds: ageSec, online: ageSec <= 420 };
+      });
+    return { probes, control };
+  }
   if (!env?.TI_KV) return { probes: [], control };
   const raw = (await env.TI_KV.get(PROBES_INDEX_KEY, "json").catch(() => [])) || [];
   const merged = new Map();
@@ -706,7 +761,6 @@ export async function listProbes(env) {
   const nowMs = Date.now();
   const probes = Array.from(merged.values()).map((p) => {
     const ageSec = Math.max(0, Math.round((nowMs - Date.parse(p.last_seen_at || 0)) / 1000));
-    // Default heartbeat is 300s (5m) to preserve KV Free Tier quota; allow 420s (7m) grace window
     return { ...p, age_seconds: ageSec, online: ageSec <= 420 };
   });
   return { probes, control };
@@ -746,7 +800,7 @@ function isValidPrivateRfc1918Target(target) {
 }
 
 export async function enqueueProbeJob(env, body, authCtx = {}) {
-  if (!env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "TI_KV indisponível");
+  if (!hasOffenceDb(env) && !env?.TI_KV) throw new AppError(ERROR_CODES.INTERNAL_ERROR, "OFFENCE_DB e TI_KV indisponíveis");
   const control = await getProbeControlState(env);
   if (!control.enabled) {
     throw new AppError(
@@ -778,6 +832,7 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
   } else {
     await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target });
   }
+  const nowIso = new Date().toISOString();
   const job = {
     job_id: randomId("job"),
     engagement_id: engagementId,
@@ -787,13 +842,24 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
     profile: effectiveProfile,
     status: "queued",
     created_by: authCtx.subject_id || "red_team",
-    created_at: new Date().toISOString(),
+    created_at: nowIso,
     started_at: null,
     completed_at: null,
     scan_id: null,
     summary: null,
   };
   cacheJobInMemory(job);
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    await env.OFFENCE_DB
+      .prepare(
+        `INSERT INTO offence_probe_jobs (job_id, engagement_id, probe_id, target, status, created_at, updated_at, data_json)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`
+      )
+      .bind(job.job_id, engagementId, job.probe_id, target, nowIso, nowIso, JSON.stringify(job))
+      .run();
+    return job;
+  }
   await env.TI_KV.put(`offence:job:${job.job_id}`, JSON.stringify(job), { expirationTtl: 86400 });
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   const list = Array.isArray(prev) ? prev : [];
@@ -803,11 +869,69 @@ export async function enqueueProbeJob(env, body, authCtx = {}) {
 }
 
 export async function claimNextProbeJob(env, probeId) {
-  if (!env?.TI_KV) return { job: null, probe_enabled: true };
+  if (!hasOffenceDb(env) && !env?.TI_KV) return { job: null, probe_enabled: true };
   const control = await getProbeControlState(env);
   if (!control.enabled) {
     return { job: null, probe_enabled: false };
   }
+
+  // Strongly-consistent atomic D1 job queue: eliminates duplicate LAN execution across concurrent Probes!
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const queued = await env.OFFENCE_DB
+      .prepare(
+        `SELECT job_id, data_json FROM offence_probe_jobs
+         WHERE status = 'queued' AND (probe_id = 'any' OR probe_id = ?)
+         ORDER BY created_at DESC LIMIT 20`
+      )
+      .bind(probeId)
+      .all();
+    for (const row of queued?.results || []) {
+      let candidate;
+      try { candidate = JSON.parse(row.data_json); } catch { continue; }
+      const nowIso = new Date().toISOString();
+
+      // Always check bound engagement AND global cross-engagement Kill Switch (fixes R7-M3 else-if gap!)
+      let abortReason = null;
+      let abortStatus = "aborted_kill_switch";
+      if (candidate.engagement_id) {
+        const eng = await getEngagement(env, candidate.engagement_id);
+        if (!eng || eng.effective_status !== "active") {
+          abortStatus = eng?.kill_switch_active ? "aborted_kill_switch" : "expired";
+          abortReason = eng?.kill_switch_reason || `Engagement indisponível (${eng?.effective_status || "not_found"})`;
+        }
+      }
+      if (!abortReason && candidate.target) {
+        try {
+          await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target: candidate.target });
+        } catch (ksErr) {
+          abortStatus = "aborted_kill_switch";
+          abortReason = ksErr?.message || "Kill Switch ativo para esta sub-rede";
+        }
+      }
+      if (abortReason) {
+        const aborted = { ...candidate, status: abortStatus, completed_at: nowIso, abort_reason: abortReason };
+        cacheJobInMemory(aborted);
+        await env.OFFENCE_DB
+          .prepare("UPDATE offence_probe_jobs SET status = ?, updated_at = ?, data_json = ? WHERE job_id = ? AND status = 'queued'")
+          .bind(abortStatus, nowIso, JSON.stringify(aborted), candidate.job_id)
+          .run();
+        continue;
+      }
+
+      const claimed = { ...candidate, status: "running", probe_id: probeId, started_at: nowIso };
+      const upd = await env.OFFENCE_DB
+        .prepare("UPDATE offence_probe_jobs SET status = 'running', probe_id = ?, updated_at = ?, data_json = ? WHERE job_id = ? AND status = 'queued'")
+        .bind(probeId, nowIso, JSON.stringify(claimed), candidate.job_id)
+        .run();
+      if (Number(upd?.meta?.changes ?? 0) > 0) {
+        cacheJobInMemory(claimed);
+        return { job: claimed };
+      }
+    }
+    return { job: null };
+  }
+
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   const list = Array.isArray(prev) ? prev : [];
   let listChanged = false;
@@ -818,7 +942,6 @@ export async function claimNextProbeJob(env, probeId) {
     if (candidate.status !== "queued") continue;
     if (candidate.probe_id !== "any" && candidate.probe_id !== probeId) continue;
 
-    // Mitigate PROBE_JOBS_KEY RMW races: re-read authoritative per-job KV record before claiming
     const freshJob = await env.TI_KV.get(`offence:job:${candidate.job_id}`, "json").catch(() => null);
     if (freshJob && freshJob.status !== "queued") {
       list[i] = freshJob;
@@ -826,39 +949,36 @@ export async function claimNextProbeJob(env, probeId) {
       continue;
     }
 
-    // Re-check Engagement Kill Switch & window right before dispatching to the Red Probe
+    // Re-check bound engagement AND global cross-engagement Kill Switch before dispatch (fixes R7-M3!)
+    let abortReason = null;
+    let abortStatus = "aborted_kill_switch";
     if (candidate.engagement_id) {
       const eng = await getEngagement(env, candidate.engagement_id);
       if (!eng || eng.effective_status !== "active") {
-        const abortStatus = eng?.kill_switch_active ? "aborted_kill_switch" : "expired";
-        const aborted = {
-          ...candidate,
-          status: abortStatus,
-          completed_at: new Date().toISOString(),
-          abort_reason: eng?.kill_switch_reason || `Engagement indisponível (${eng?.effective_status || "not_found"})`,
-        };
-        list[i] = aborted;
-        cacheJobInMemory(aborted);
-        await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
-        listChanged = true;
-        continue;
+        abortStatus = eng?.kill_switch_active ? "aborted_kill_switch" : "expired";
+        abortReason = eng?.kill_switch_reason || `Engagement indisponível (${eng?.effective_status || "not_found"})`;
       }
-    } else if (candidate.target) {
+    }
+    if (!abortReason && candidate.target) {
       try {
         await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target: candidate.target });
       } catch (ksErr) {
-        const aborted = {
-          ...candidate,
-          status: "aborted_kill_switch",
-          completed_at: new Date().toISOString(),
-          abort_reason: ksErr?.message || "Kill Switch ativo para esta sub-rede",
-        };
-        list[i] = aborted;
-        cacheJobInMemory(aborted);
-        await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
-        listChanged = true;
-        continue;
+        abortStatus = "aborted_kill_switch";
+        abortReason = ksErr?.message || "Kill Switch ativo para esta sub-rede";
       }
+    }
+    if (abortReason) {
+      const aborted = {
+        ...candidate,
+        status: abortStatus,
+        completed_at: new Date().toISOString(),
+        abort_reason: abortReason,
+      };
+      list[i] = aborted;
+      cacheJobInMemory(aborted);
+      await env.TI_KV.put(`offence:job:${aborted.job_id}`, JSON.stringify(aborted), { expirationTtl: 86400 });
+      listChanged = true;
+      continue;
     }
 
     claimedJob = { ...candidate, status: "running", probe_id: probeId, started_at: new Date().toISOString() };
@@ -876,9 +996,16 @@ export async function claimNextProbeJob(env, probeId) {
 }
 
 export async function completeProbeJob(env, jobId, report, expectedProbeId = null, onValidated = null) {
-  if (!env?.TI_KV) return null;
+  if (!hasOffenceDb(env) && !env?.TI_KV) return null;
   const cleanId = String(jobId || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  const existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  let existing = null;
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const row = await env.OFFENCE_DB.prepare("SELECT data_json FROM offence_probe_jobs WHERE job_id = ?").bind(cleanId).first();
+    if (row?.data_json) existing = JSON.parse(row.data_json);
+  } else {
+    existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  }
   if (!existing) {
     throw new AppError(ERROR_CODES.NOT_FOUND, "Job de Red Probe não encontrado");
   }
@@ -888,14 +1015,14 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
   if (expectedProbeId && existing.probe_id && existing.probe_id !== expectedProbeId) {
     throw new AppError(ERROR_CODES.FORBIDDEN, "Ownership inválido: este job pertence a outro Red Probe");
   }
-  // Persist report BEFORE flipping job status to "completed" so pollers never observe completed with report=null
   if (typeof onValidated === "function") {
     await onValidated();
   }
+  const nowIso = new Date().toISOString();
   const updated = {
     ...existing,
     status: "completed",
-    completed_at: new Date().toISOString(),
+    completed_at: nowIso,
     scan_id: report.scan_id,
     summary: {
       hosts_scanned: report.hosts_scanned,
@@ -907,6 +1034,13 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
     },
   };
   cacheJobInMemory(updated);
+  if (hasOffenceDb(env)) {
+    await env.OFFENCE_DB
+      .prepare("UPDATE offence_probe_jobs SET status = 'completed', updated_at = ?, data_json = ? WHERE job_id = ?")
+      .bind(nowIso, JSON.stringify(updated), cleanId)
+      .run();
+    return updated;
+  }
   await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   if (Array.isArray(prev)) {
@@ -917,9 +1051,16 @@ export async function completeProbeJob(env, jobId, report, expectedProbeId = nul
 }
 
 export async function failProbeJob(env, jobId, reason, expectedProbeId = null) {
-  if (!env?.TI_KV) return null;
+  if (!hasOffenceDb(env) && !env?.TI_KV) return null;
   const cleanId = String(jobId || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  const existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  let existing = null;
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const row = await env.OFFENCE_DB.prepare("SELECT data_json FROM offence_probe_jobs WHERE job_id = ?").bind(cleanId).first();
+    if (row?.data_json) existing = JSON.parse(row.data_json);
+  } else {
+    existing = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
+  }
   if (!existing) {
     throw new AppError(ERROR_CODES.NOT_FOUND, "Job de Red Probe não encontrado");
   }
@@ -929,13 +1070,21 @@ export async function failProbeJob(env, jobId, reason, expectedProbeId = null) {
   if (expectedProbeId && existing.probe_id && existing.probe_id !== "any" && existing.probe_id !== expectedProbeId) {
     throw new AppError(ERROR_CODES.FORBIDDEN, "Ownership inválido: este job pertence a outro Red Probe");
   }
+  const nowIso = new Date().toISOString();
   const updated = {
     ...existing,
     status: "failed",
-    completed_at: new Date().toISOString(),
+    completed_at: nowIso,
     error_reason: String(reason || "Probe execution failed").slice(0, 240),
   };
   cacheJobInMemory(updated);
+  if (hasOffenceDb(env)) {
+    await env.OFFENCE_DB
+      .prepare("UPDATE offence_probe_jobs SET status = 'failed', updated_at = ?, data_json = ? WHERE job_id = ?")
+      .bind(nowIso, JSON.stringify(updated), cleanId)
+      .run();
+    return updated;
+  }
   await env.TI_KV.put(`offence:job:${cleanId}`, JSON.stringify(updated), { expirationTtl: 86400 });
   const prev = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
   if (Array.isArray(prev)) {
@@ -946,8 +1095,16 @@ export async function failProbeJob(env, jobId, reason, expectedProbeId = null) {
 }
 
 export async function getProbeJob(env, jobId) {
-  if (!env?.TI_KV || !jobId) return null;
+  if ((!hasOffenceDb(env) && !env?.TI_KV) || !jobId) return null;
   const cleanId = String(jobId).replace(/[^a-zA-Z0-9_-]/g, "");
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const row = await env.OFFENCE_DB.prepare("SELECT data_json FROM offence_probe_jobs WHERE job_id = ?").bind(cleanId).first();
+    if (row?.data_json) {
+      try { return JSON.parse(row.data_json); } catch {}
+    }
+    return null;
+  }
   const kvJob = await env.TI_KV.get(`offence:job:${cleanId}`, "json");
   const memJob = memoryJobs.get(cleanId) || null;
   if (memJob && (!kvJob || (JOB_STATUS_RANK[memJob.status] || 0) >= (JOB_STATUS_RANK[kvJob.status] || 0))) {

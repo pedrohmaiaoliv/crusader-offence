@@ -9,6 +9,7 @@
  * 5. Local-only demo mode (ONLY when ENV_MODE === "local-demo" AND explicitly allowed)
  */
 
+import { claimOffenceReplayNonce, hasOffenceDb } from "./db.mjs";
 import { AppError, ERROR_CODES } from "./lib.mjs";
 
 const SESSION_COOKIE_NAME = "crusader_offence_sess";
@@ -72,7 +73,20 @@ export function checkRateLimit(bucketKey, maxPerMinute = 30) {
     return false;
   }
   rateBuckets.set(bucketKey, { min: nowMin, count: entry && entry.min === nowMin ? entry.count + 1 : 1 });
-  if (rateBuckets.size > 1000) rateBuckets.clear();
+  // Evict expired minutes first, then oldest FIFO entries (NEVER clear() whole map — prevents flood bypass)
+  if (rateBuckets.size > 1000) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (v.min < nowMin) rateBuckets.delete(k);
+    }
+    if (rateBuckets.size > 1000) {
+      let toDrop = rateBuckets.size - 800;
+      for (const k of rateBuckets.keys()) {
+        if (toDrop <= 0) break;
+        rateBuckets.delete(k);
+        toDrop -= 1;
+      }
+    }
+  }
   return true;
 }
 
@@ -447,16 +461,28 @@ export async function verifyProbeRequest(request, pathname, bodyText, env) {
       if (exp <= nowMs) probeNonceCache.delete(k);
     }
   }
-  // Anti-replay enforcement: memory on all requests + KV persistence on job-result writes (skip KV nonce write on periodic heartbeat/poll to stay within Free Tier 1k KV writes/day!)
+  // Anti-replay enforcement: atomic D1 (zero KV writes!) on all mutating POSTs when OFFENCE_DB is bound,
+  // with TI_KV fallback on job-result writes; fail-closed in production on replay store failure.
   const isCriticalProbeWrite = request.method.toUpperCase() !== "GET" && pathname !== "/api/v1/probes/register" && pathname !== "/api/v1/probes/poll";
-  if (env?.TI_KV && nonceRaw && isCriticalProbeWrite) {
-    try {
-      const kvKey = `probe:nonce:${replayToken}`;
-      const existing = await env.TI_KV.get(kvKey);
-      if (existing) return null;
-      await env.TI_KV.put(kvKey, "1", { expirationTtl: MAX_CLOCK_SKEW_SEC + 30 });
-    } catch {
-      // keep memory replay guard active
+  const isProd = String(env?.ENV_MODE || "production").toLowerCase() !== "local-demo";
+  if (nonceRaw && isCriticalProbeWrite) {
+    const ttlSec = MAX_CLOCK_SKEW_SEC + 30;
+    if (hasOffenceDb(env)) {
+      try {
+        const claimed = await claimOffenceReplayNonce(env.OFFENCE_DB, `probe:${replayToken}`, Math.floor(nowMs / 1000), ttlSec);
+        if (!claimed) return null;
+      } catch {
+        if (isProd) return null;
+      }
+    } else if (env?.TI_KV) {
+      try {
+        const kvKey = `probe:nonce:${replayToken}`;
+        const existing = await env.TI_KV.get(kvKey);
+        if (existing) return null;
+        await env.TI_KV.put(kvKey, "1", { expirationTtl: ttlSec });
+      } catch {
+        if (isProd) return null;
+      }
     }
   }
   probeNonceCache.set(replayToken, nowMs + (MAX_CLOCK_SKEW_SEC + 30) * 1000);

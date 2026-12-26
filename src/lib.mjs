@@ -1,6 +1,7 @@
 export const ERROR_CODES = Object.freeze({
   VALIDATION_ERROR: "VALIDATION_ERROR",
   FORBIDDEN: "FORBIDDEN",
+  STEP_UP_REQUIRED: "STEP_UP_REQUIRED",
   UNAUTHENTICATED: "UNAUTHENTICATED",
   NOT_FOUND: "NOT_FOUND",
   UPSTREAM_UNAVAILABLE: "UPSTREAM_UNAVAILABLE",
@@ -18,7 +19,7 @@ export class AppError extends Error {
         ? 400
         : code === ERROR_CODES.UNAUTHENTICATED
           ? 401
-          : code === ERROR_CODES.FORBIDDEN
+          : code === ERROR_CODES.FORBIDDEN || code === ERROR_CODES.STEP_UP_REQUIRED
             ? 403
             : code === ERROR_CODES.NOT_FOUND
               ? 404

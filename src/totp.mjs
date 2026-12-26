@@ -3,6 +3,8 @@
  * Compatible with Google Authenticator, Authy, 1Password, Microsoft Authenticator & Bitwarden.
  */
 
+import { claimOffenceReplayNonce, ensureOffenceSchema } from "./db.mjs";
+
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const TOTP_STEP_SEC = 30;
 const TOTP_DIGITS = 6;
@@ -100,7 +102,7 @@ export async function generateTotpCode(base32Secret, { timestampMs = Date.now(),
 export async function verifyTotpCode(
   base32Secret,
   candidateCode,
-  { timestampMs = Date.now(), windowSteps = 1, periodSec = TOTP_STEP_SEC, replayNamespace = "offence", kv = null } = {}
+  { timestampMs = Date.now(), windowSteps = 1, periodSec = TOTP_STEP_SEC, replayNamespace = "offence", kv = null, db = null } = {}
 ) {
   const secretBytes = base32Decode(base32Secret);
   if (!secretBytes) return { valid: false, reason: "totp_not_configured" };
@@ -140,7 +142,36 @@ export async function verifyTotpCode(
     }
   }
   const ttlSec = Math.max(60, periodSec * (windowSteps * 2 + 4));
-  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+  let replayPersistedInD1 = false;
+  if (db && typeof db.prepare === "function") {
+    try {
+      const nowSec = Math.floor(nowMs / 1000);
+      await ensureOffenceSchema(db);
+      const claimed = await claimOffenceReplayNonce(db, `totp:used:${replayKey}`, nowSec, ttlSec);
+      if (!claimed) {
+        return { valid: false, reason: "totp_replay_detected" };
+      }
+      const d1LastFp = `totp:last_step:${replayNamespace}`;
+      const lastRow = await db
+        .prepare("SELECT expires_at FROM offence_replay_nonces WHERE fp = ?")
+        .bind(d1LastFp)
+        .first();
+      if (lastRow && Number.isFinite(Number(lastRow.expires_at)) && matchedStep <= Number(lastRow.expires_at)) {
+        return { valid: false, reason: "totp_replay_detected" };
+      }
+      await db
+        .prepare(
+          `INSERT INTO offence_replay_nonces (fp, expires_at) VALUES (?, ?)
+           ON CONFLICT(fp) DO UPDATE SET expires_at = MAX(offence_replay_nonces.expires_at, excluded.expires_at)`
+        )
+        .bind(d1LastFp, matchedStep)
+        .run();
+      replayPersistedInD1 = true;
+    } catch {
+      // fall through to KV / isolate memory
+    }
+  }
+  if (!replayPersistedInD1 && kv && typeof kv.get === "function" && typeof kv.put === "function") {
     try {
       const kvKey = `totp:used:${replayKey}`;
       const kvLastKey = `totp:last_step:${replayNamespace}`;

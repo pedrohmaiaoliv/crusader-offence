@@ -66,7 +66,10 @@ test("Onda 3 Offence: Probe HMAC v2 includes anti-replay nonce and rejects exact
 });
 
 test("Onda 3 Offence: DNS TXT Ownership Verification via DoH & strict DAST gate", async () => {
-  const env = makeEnv({ REQUIRE_DNS_TXT_OWNERSHIP: "true" });
+  const env = makeEnv({
+    REQUIRE_DNS_TXT_OWNERSHIP: "true",
+    OWNERSHIP_HMAC_SECRET: "test-ownership-hmac-secret-1234567890",
+  });
 
   // 1. Owned suite domain is pre-authorized
   const ownSuite = await getDomainOwnershipStatus(env, "https://crusader-soc.crusader-ciber.workers.dev/");

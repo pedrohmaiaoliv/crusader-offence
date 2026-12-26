@@ -35,17 +35,12 @@ export function isOwnedSuiteDomain(hostname) {
 }
 
 export async function computeOwnershipTxtRecord(hostname, env = {}) {
-  // Never derive public DNS TXT tokens directly from OPERATOR_ACCESS_KEY (prevents offline cracking oracle!)
+  // Strict key separation: NEVER fall back to INTERNAL_BRIDGE_SECRET or OPERATOR_ACCESS_KEY in production!
   const dedicatedSecret =
     typeof env?.OWNERSHIP_HMAC_SECRET === "string" && env.OWNERSHIP_HMAC_SECRET.length >= 16
       ? env.OWNERSHIP_HMAC_SECRET
       : null;
-  const fallbackSecret =
-    typeof env?.INTERNAL_BRIDGE_SECRET === "string" && env.INTERNAL_BRIDGE_SECRET.length >= 16
-      ? `ownership-subkey:${env.INTERNAL_BRIDGE_SECRET}`
-      : env?.ENV_MODE === "local-demo"
-        ? "local-demo-ownership-hmac-key"
-        : null;
+  const fallbackSecret = env?.ENV_MODE === "local-demo" ? "local-demo-ownership-hmac-key" : null;
   const key = dedicatedSecret || fallbackSecret;
   if (!key) {
     throw new AppError(

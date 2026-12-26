@@ -21,6 +21,36 @@
         return h;
       }
 
+      function promptStepUpTotp() {
+        return new Promise((resolveCode) => {
+          const dlg = el("offence-stepup-dialog");
+          const form = el("offence-stepup-form");
+          const input = el("stepup-totp-input");
+          const btnCancel = el("btn-stepup-cancel");
+          if (!dlg || !form || !input || typeof dlg.showModal !== "function") {
+            return resolveCode(null);
+          }
+          input.value = "";
+          const cleanup = (val) => {
+            form.removeEventListener("submit", onSubmit);
+            btnCancel?.removeEventListener("click", onCancel);
+            dlg.removeEventListener("cancel", onCancel);
+            if (dlg.open) dlg.close();
+            resolveCode(val);
+          };
+          const onSubmit = (e) => {
+            e.preventDefault();
+            cleanup(input.value.trim());
+          };
+          const onCancel = () => cleanup(null);
+          form.addEventListener("submit", onSubmit);
+          btnCancel?.addEventListener("click", onCancel);
+          dlg.addEventListener("cancel", onCancel);
+          dlg.showModal();
+          input.focus();
+        });
+      }
+
       async function api(path, opts = {}) {
         const res = await fetch(path, {
           credentials: "same-origin",
@@ -38,7 +68,7 @@
           path !== "/api/v1/auth/step-up" &&
           !opts._retriedStepUp
         ) {
-          const code = window.prompt("Operação sensível exige Step-Up 2FA (TOTP). Informe o código de 6 dígitos do seu autenticador:");
+          const code = await promptStepUpTotp();
           if (code && code.trim()) {
             const stepRes = await fetch("/api/v1/auth/step-up", {
               method: "POST",
@@ -50,7 +80,7 @@
             if (!stepRes.ok) {
               throw new Error(stepData?.error?.message || "Falha na verificação Step-Up 2FA");
             }
-            showToast("Step-Up 2FA confirmado por 15 minutos!", "success");
+            showToast("Step-Up 2FA confirmado por 15 minutos!", "ok");
             return api(path, { ...opts, _retriedStepUp: true });
           }
         }

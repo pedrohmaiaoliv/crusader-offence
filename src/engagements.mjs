@@ -1,3 +1,4 @@
+import { ensureOffenceSchema, hasOffenceDb } from "./db.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 
 const ENGAGEMENTS_KEY = "offence:engagements:v1";
@@ -146,6 +147,21 @@ function domainMatchesRule(hostname, rule) {
 }
 
 async function readStore(env) {
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const res = await env.OFFENCE_DB
+      .prepare("SELECT data_json FROM offence_engagements ORDER BY created_at DESC LIMIT 100")
+      .all();
+    return (res?.results || [])
+      .map((r) => {
+        try {
+          return JSON.parse(r.data_json);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }
   if (env?.TI_KV) {
     try {
       const data = await env.TI_KV.get(ENGAGEMENTS_KEY, "json");
@@ -164,6 +180,43 @@ async function writeStore(env, list) {
   } else {
     memFallback.set(ENGAGEMENTS_KEY, bounded);
   }
+}
+
+async function upsertEngagementRecord(env, engagement) {
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const nowIso = new Date().toISOString();
+    await env.OFFENCE_DB
+      .prepare(
+        `INSERT INTO offence_engagements (
+          engagement_id, name, kill_switch_active, starts_at, expires_at, created_at, updated_at, data_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(engagement_id) DO UPDATE SET
+          name = excluded.name,
+          kill_switch_active = excluded.kill_switch_active,
+          starts_at = excluded.starts_at,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at,
+          data_json = excluded.data_json`
+      )
+      .bind(
+        engagement.engagement_id,
+        engagement.name,
+        engagement.kill_switch_active ? 1 : 0,
+        engagement.starts_at,
+        engagement.expires_at,
+        engagement.created_at,
+        nowIso,
+        JSON.stringify(engagement)
+      )
+      .run();
+    return;
+  }
+  const list = await readStore(env);
+  const idx = list.findIndex((e) => e.engagement_id === engagement.engagement_id);
+  if (idx >= 0) list[idx] = engagement;
+  else list.unshift(engagement);
+  await writeStore(env, list);
 }
 
 export function computeEffectiveStatus(eng, nowMs = Date.now()) {
@@ -290,9 +343,7 @@ export async function createEngagement(env, body, authCtx = {}) {
     created_at: new Date(nowMs).toISOString(),
   };
 
-  const list = await readStore(env);
-  list.unshift(engagement);
-  await writeStore(env, list);
+  await upsertEngagementRecord(env, engagement);
   return decorateEngagement(engagement, nowMs);
 }
 
@@ -323,28 +374,59 @@ function cidrOverlapsAny(target, allowedCidrs = []) {
 }
 
 export async function toggleEngagementKillSwitch(env, engagementId, body, authCtx = {}) {
-  const list = await readStore(env);
-  const idx = list.findIndex((e) => e.engagement_id === engagementId);
-  if (idx === -1) {
+  const existing = await getEngagement(env, engagementId);
+  if (!existing) {
     throw new AppError(ERROR_CODES.NOT_FOUND, `Engagement '${engagementId}' não encontrado`);
   }
   const active = Boolean(body?.active);
   const reason = String(body?.reason || (active ? "Kill Switch acionado pelo operador" : "Reativado pelo operador")).trim().slice(0, 200);
   const nowIso = new Date().toISOString();
 
+  const { effective_status: _drop, ...baseEng } = existing;
   const updated = {
-    ...list[idx],
+    ...baseEng,
     kill_switch_active: active,
     kill_switch_reason: reason,
     kill_switch_updated_by: authCtx.email || authCtx.subject_id || "red_team",
     kill_switch_updated_at: nowIso,
   };
-  list[idx] = updated;
-  await writeStore(env, list);
+  // Atomic row-level write in D1 eliminates concurrent RMW lost-update on Kill Switch!
+  await upsertEngagementRecord(env, updated);
 
-  // If Kill Switch was activated, immediately abort any queued/running probe jobs bound to this engagement
+  // If Kill Switch was activated, immediately abort any queued/running probe jobs bound to or overlapping this engagement
   let abortedJobs = 0;
-  if (active && env?.TI_KV) {
+  if (active && hasOffenceDb(env)) {
+    try {
+      await ensureOffenceSchema(env.OFFENCE_DB);
+      const res = await env.OFFENCE_DB
+        .prepare("SELECT job_id, engagement_id, target, data_json FROM offence_probe_jobs WHERE status IN ('queued', 'running')")
+        .all();
+      for (const row of res?.results || []) {
+        const matchesBound = row.engagement_id === engagementId;
+        const matchesOverlappingCidr = Boolean(row.target && cidrOverlapsAny(row.target, updated.allowed_cidrs));
+        if (matchesBound || matchesOverlappingCidr) {
+          let parsed = {};
+          try { parsed = JSON.parse(row.data_json); } catch {}
+          const aborted = {
+            ...parsed,
+            status: "aborted_kill_switch",
+            completed_at: nowIso,
+            abort_reason: reason,
+          };
+          const upd = await env.OFFENCE_DB
+            .prepare(
+              `UPDATE offence_probe_jobs SET status = 'aborted_kill_switch', updated_at = ?, data_json = ?
+               WHERE job_id = ? AND status IN ('queued', 'running')`
+            )
+            .bind(nowIso, JSON.stringify(aborted), row.job_id)
+            .run();
+          if (Number(upd?.meta?.changes ?? 0) > 0) abortedJobs += 1;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  } else if (active && env?.TI_KV) {
     try {
       const jobs = (await env.TI_KV.get(PROBE_JOBS_KEY, "json")) || [];
       if (Array.isArray(jobs)) {
@@ -353,7 +435,6 @@ export async function toggleEngagementKillSwitch(env, engagementId, body, authCt
         for (const j of jobs) {
           const isActiveJob = j.status === "queued" || j.status === "running";
           const matchesBound = j.engagement_id === engagementId;
-          // Abort ANY active job overlapping killed CIDRs — even if bound to another overlapping engagement (R-M2)!
           const matchesOverlappingCidr = Boolean(j.target && cidrOverlapsAny(j.target, updated.allowed_cidrs));
           if (isActiveJob && (matchesBound || matchesOverlappingCidr)) {
             const aborted = {
@@ -386,6 +467,17 @@ export async function toggleEngagementKillSwitch(env, engagementId, body, authCt
 }
 
 export async function deleteEngagement(env, engagementId) {
+  if (hasOffenceDb(env)) {
+    await ensureOffenceSchema(env.OFFENCE_DB);
+    const del = await env.OFFENCE_DB
+      .prepare("DELETE FROM offence_engagements WHERE engagement_id = ?")
+      .bind(engagementId)
+      .run();
+    if (Number(del?.meta?.changes ?? 0) === 0) {
+      throw new AppError(ERROR_CODES.NOT_FOUND, `Engagement '${engagementId}' não encontrado`);
+    }
+    return { deleted: true, engagement_id: engagementId };
+  }
   const list = await readStore(env);
   const next = list.filter((e) => e.engagement_id !== engagementId);
   if (next.length === list.length) {

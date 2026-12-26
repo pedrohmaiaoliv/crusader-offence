@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertNoActiveKillSwitchForTarget } from "../src/engagements.mjs";
 import { PORT_SERVICE_NAMES, runInternalImport } from "../src/internal-scan.mjs";
 import worker from "../src/index.mjs";
 import { saveScanHistory } from "../src/pentest.mjs";
@@ -123,29 +124,38 @@ export function expandTargetHosts(rawTarget, maxHosts = 254) {
     }
     return [];
   }
-  const rangeM = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})-(\d{1,3})$/.exec(s);
+  const isStrictIpv4Octet = (seg) => /^(0|[1-9]\d{0,2})$/.test(seg) && Number(seg) >= 0 && Number(seg) <= 255;
+  const isStrictIpv4 = (ip) => {
+    const parts = String(ip || "").split(".");
+    return parts.length === 4 && parts.every(isStrictIpv4Octet);
+  };
+  const rangeM = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})-(\d{1,3})$/.exec(s);
   if (rangeM) {
-    const [, prefix, startStr, endStr] = rangeM;
+    const [, o1, o2, o3, startStr, endStr] = rangeM;
+    if (![o1, o2, o3, startStr, endStr].every(isStrictIpv4Octet)) return [];
+    const prefix = `${o1}.${o2}.${o3}`;
     const start = Math.max(1, Math.min(254, Number(startStr)));
     const end = Math.max(start, Math.min(254, Number(endStr)));
     const out = [];
     for (let i = start; i <= end && out.length < maxHosts; i += 1) out.push(`${prefix}.${i}`);
     return out;
   }
-  const cidrM = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(s);
-  if (cidrM && Number(cidrM[3]) >= 24 && Number(cidrM[3]) <= 32) {
-    const prefix = cidrM[1];
-    const bits = Number(cidrM[3]);
-    if (bits === 32) return [`${prefix}.${cidrM[2]}`];
+  const cidrM = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(s);
+  if (cidrM && Number(cidrM[5]) >= 24 && Number(cidrM[5]) <= 32) {
+    const [, o1, o2, o3, o4, bitsStr] = cidrM;
+    if (![o1, o2, o3, o4].every(isStrictIpv4Octet)) return [];
+    const prefix = `${o1}.${o2}.${o3}`;
+    const bits = Number(bitsStr);
+    if (bits === 32) return [`${prefix}.${o4}`];
     const hostCount = Math.min(maxHosts, Math.max(1, 2 ** (32 - bits) - 2));
-    const baseOct = Number(cidrM[2]) & (~(2 ** (32 - bits) - 1) & 255);
+    const baseOct = Number(o4) & (~(2 ** (32 - bits) - 1) & 255);
     const out = [];
     for (let i = 1; i <= hostCount && baseOct + i <= 254; i += 1) {
       out.push(`${prefix}.${baseOct + i}`);
     }
     return out;
   }
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) return [s];
+  if (isStrictIpv4(s)) return [s];
   return [];
 }
 
@@ -323,7 +333,8 @@ export function createLocalOffenceServer(port = Number(process.env.OFFENCE_PORT 
       if (req.method !== "GET" && req.method !== "HEAD") {
         const originHdr = String(req.headers.origin || "");
         const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
-        if (originHdr && !originHdr.startsWith(`http://127.0.0.1:${port}`) && !originHdr.startsWith(`http://localhost:${port}`)) {
+        const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+        if (originHdr && !allowedOrigins.has(originHdr)) {
           res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
           res.end(JSON.stringify({ error: { code: "FORBIDDEN", message: "Cross-origin bloqueado no servidor local" } }));
           return;
@@ -378,6 +389,8 @@ export function createLocalOffenceServer(port = Number(process.env.OFFENCE_PORT 
           res.end(JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "RoE: marque 'Rede Interna Autorizada' antes de escanear." } }));
           return;
         }
+        // Honor active Engagement Kill Switch even in local TCP mode!
+        await assertNoActiveKillSwitchForTarget(env, { kind: "cidr", target: String(body.target || "") });
         const scanOut = await runLiveLocalPortScan(body.target, body.ports, {
           profile: body.profile || "standard",
           timeoutMs: body.timeout_ms,
@@ -403,7 +416,8 @@ export function createLocalOffenceServer(port = Number(process.env.OFFENCE_PORT 
         headers: req.headers,
         ...(req.method !== "GET" && req.method !== "HEAD" && bodyBuf.length ? { body: bodyBuf } : {}),
       });
-      const webRes = await worker.fetch(webReq, env);
+      const localCtx = { waitUntil(p) { Promise.resolve(p).catch(() => {}); } };
+      const webRes = await worker.fetch(webReq, env, localCtx);
       const outHeaders = {};
       webRes.headers.forEach((v, k) => { outHeaders[k] = v; });
       res.writeHead(webRes.status, outHeaders);

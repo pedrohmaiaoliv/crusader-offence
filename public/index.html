@@ -438,6 +438,20 @@
     </form>
   </div>
 
+  <dialog id="offence-stepup-dialog" aria-modal="true" aria-labelledby="stepup-dialog-title" style="background:#0d111d;color:#f1f5f9;border:1px solid rgba(244,63,94,0.55);border-radius:12px;padding:20px;max-width:420px;width:92%;">
+    <form id="offence-stepup-form" method="dialog" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="panel-head" style="margin-bottom:4px;">
+        <h2 id="stepup-dialog-title">🔐 Step-Up 2FA (TOTP) Obrigatório</h2>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:0;">Operação sensível exige confirmação recente (janela 15 min). Informe o código de 6 dígitos do seu autenticador:</p>
+      <input id="stepup-totp-input" class="input mono" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="Código TOTP (6 dígitos)" autocomplete="one-time-code" required />
+      <div class="btn-row" style="justify-content:flex-end;margin-top:4px;">
+        <button id="btn-stepup-cancel" class="ghost" type="button">Cancelar</button>
+        <button id="btn-stepup-confirm" class="primary" type="submit">Confirmar 2FA</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <footer class="status-line">
     <span id="status-msg">Crusader Offence v4.2 Hardened pronto · Recon Externo + Red Probe LAN HMAC + DAST/JWT + SAST/SCA + Ponte Purple Team.</span>

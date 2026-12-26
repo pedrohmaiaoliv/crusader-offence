@@ -30,6 +30,7 @@ import {
   runInternalImport,
   setProbeControlState,
 } from "./internal-scan.mjs";
+import { appendOffenceAudit } from "./db.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 import { getDomainOwnershipStatus, verifyDomainOwnershipDnsTxt } from "./ownership.mjs";
 import {
@@ -91,19 +92,29 @@ async function pushOffenceSummaryToSoc(env, actorObj) {
     const hist = await listPentestHistory(env);
     const list = Array.isArray(hist?.scans) ? hist.scans : [];
     if (!list.length) return;
-    const validScores = list.filter((s) => isValidOptScore(s?.score)).map((s) => Number(s.score));
+    // Deduplicate by latest scan per (scan_type, target) so SOC Board does NOT double/triple penalize historical rescans
+    const latestPerTarget = new Map();
+    for (const s of list) {
+      const dedupKey = `${String(s?.scan_type || "scan").toLowerCase()}|${String(s?.target || "").toLowerCase()}`;
+      if (!latestPerTarget.has(dedupKey)) {
+        latestPerTarget.set(dedupKey, s);
+      }
+    }
+    const dedupScans = Array.from(latestPerTarget.values());
+    const validScores = dedupScans.filter((s) => isValidOptScore(s?.score)).map((s) => Number(s.score));
     const avgScore = validScores.length
       ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
       : null;
     const latest = list[0];
     const payloadText = JSON.stringify({
       scans_count: list.length,
+      unique_targets_count: dedupScans.length,
       avg_score: avgScore,
       latest_score: isValidOptScore(latest?.score) ? Number(latest.score) : null,
       latest_grade: latest?.grade || null,
       latest_target: latest?.target || null,
-      open_critical_findings: list.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
-      open_high_findings: list.reduce((a, s) => a + Number(s?.high_count || 0), 0),
+      open_critical_findings: dedupScans.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
+      open_high_findings: dedupScans.reduce((a, s) => a + Number(s?.high_count || 0), 0),
     });
     const fwdHeaders = await signPurpleBridgeHeaders(
       actorObj || { subject_id: "offence-sync", role: "grc_officer" },
@@ -175,7 +186,7 @@ export default {
         if (!expectedKey || expectedKey.length < 16) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, "OPERATOR_ACCESS_KEY não configurada no servidor");
         }
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const provided = String(body?.access_key || "").trim();
         if (!provided || !(await timingSafeEqualStr(provided, expectedKey))) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, "Chave de acesso de operador inválida");
@@ -189,9 +200,11 @@ export default {
           if (!env?.TOTP_MFA_SECRET || String(env.TOTP_MFA_SECRET).trim().length < 16) {
             throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
           }
+          // Shared TOTP seed MUST use shared replay namespace so varying body.email can NEVER replay a 6-digit code!
           const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-            replayNamespace: `offence-totp:${String(actorObj.subject_id || "op").slice(0, 48)}`,
+            replayNamespace: "offence-totp:shared-v1",
             kv: env?.TI_KV,
+            db: env?.OFFENCE_DB,
           });
           if (!totpCheck.valid) {
             throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
@@ -229,11 +242,12 @@ export default {
         if (!env?.TOTP_MFA_SECRET || String(env.TOTP_MFA_SECRET).trim().length < 16) {
           throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
         }
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
         const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
-          replayNamespace: `offence-totp:${String(currentActor.subject_id || "op").slice(0, 48)}`,
+          replayNamespace: "offence-totp:shared-v1",
           kv: env?.TI_KV,
+          db: env?.OFFENCE_DB,
         });
         if (!totpCheck.valid) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
@@ -312,13 +326,30 @@ export default {
         }
       }
 
-      // Least-privilege LAN Agent import route: accepts dedicated AGENT_IMPORT_TOKEN ONLY on /api/v1/internal/import
+      // Least-privilege LAN Agent import route: enforce lockout BEFORE secret verification to eliminate 429 vs 401 oracle (R7-A1)
       if (url.pathname === "/api/v1/internal/import" && request.method === "POST") {
+        const importLocked = bearerFailLockout.get(`import:${clientIp}`);
+        if (importLocked && importLocked > Date.now()) {
+          return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de tentativas de importação excedido. Aguarde 1 minuto." } }, 429);
+        }
+        if (importLocked) bearerFailLockout.delete(`import:${clientIp}`);
+
         const resolved = await resolveActor(request, env);
         const importActor = resolved.authenticated ? resolved : await verifyAgentImportToken(request, env);
         if (!importActor || !importActor.authenticated) {
           const importFailAllowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `import-fail:${clientIp}`, 10);
           if (!importFailAllowed) {
+            const nowMs = Date.now();
+            bearerFailLockout.set(`import:${clientIp}`, nowMs + 60_000);
+            if (bearerFailLockout.size > 1000) {
+              for (const [k, exp] of bearerFailLockout.entries()) {
+                if (exp <= nowMs) bearerFailLockout.delete(k);
+              }
+              if (bearerFailLockout.size > 1000) {
+                const oldest = bearerFailLockout.keys().next().value;
+                if (oldest) bearerFailLockout.delete(oldest);
+              }
+            }
             return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de tentativas de importação excedido" } }, 429);
           }
           throw new AppError(
@@ -329,7 +360,7 @@ export default {
         if (!checkRateLimit(`import-ok:${importActor.subject_id || clientIp}`, 30)) {
           return jsonRes({ error: { code: "RATE_LIMITED", message: "Limite de importações excedido" } }, 429);
         }
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = runInternalImport(body, { authCtx: importActor });
         await saveScanHistory(env, report);
         if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(pushOffenceSummaryToSoc(env, importActor));
@@ -392,7 +423,7 @@ export default {
         const totpConfigured = Boolean(env?.TOTP_MFA_SECRET && String(env.TOTP_MFA_SECRET).trim().length >= 16);
         if (totpConfigured && !actor.mfa_verified) {
           throw new AppError(
-            ERROR_CODES.FORBIDDEN,
+            ERROR_CODES.STEP_UP_REQUIRED,
             `STEP_UP_REQUIRED: Autenticação 2FA (TOTP RFC 6238 <= 15 min) obrigatória para ${actionLabel}`
           );
         }
@@ -408,19 +439,29 @@ export default {
 
       if (url.pathname === "/api/v1/engagements" && request.method === "POST") {
         requireStepUpIfConfigured("criar Engagement RoE");
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const created = await createEngagement(env, body, actor);
+        await appendOffenceAudit(env, {
+          event_type: "engagement_created",
+          actor_id: actor.email || actor.subject_id,
+          payload: { engagement_id: created.engagement_id, name: created.name, cidrs: created.allowed_cidrs, domains: created.allowed_domains },
+        });
         return jsonRes({ ok: true, engagement: created }, 201);
       }
 
       const engKillM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)\/kill-switch$/.exec(url.pathname);
       if (engKillM && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         // Activating Kill Switch (truthy active) is always immediate; ANY deactivation (!Boolean(body?.active)) requires Step-Up 2FA!
         if (!Boolean(body?.active)) {
           requireStepUpIfConfigured("desativar Kill Switch de Engagement");
         }
         const res = await toggleEngagementKillSwitch(env, engKillM[1], body, actor);
+        await appendOffenceAudit(env, {
+          event_type: Boolean(body?.active) ? "kill_switch_activated" : "kill_switch_deactivated",
+          actor_id: actor.email || actor.subject_id,
+          payload: { engagement_id: engKillM[1], active: Boolean(body?.active), aborted_probe_jobs: res.aborted_probe_jobs },
+        });
         return jsonRes({ ok: true, ...res });
       }
 
@@ -826,6 +867,17 @@ export default {
       if (err instanceof AppError) {
         return jsonRes({ error: { code: err.code, message: err.message, trace_id: traceId } }, err.status);
       }
+      console.error(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          level: "error",
+          service: "crusader-offence",
+          trace_id: traceId,
+          method: request.method,
+          path: url.pathname,
+          message: err?.message || String(err),
+        })
+      );
       return jsonRes({ error: { code: "INTERNAL_ERROR", message: "Erro interno inesperado", trace_id: traceId } }, 500);
     }
   },
