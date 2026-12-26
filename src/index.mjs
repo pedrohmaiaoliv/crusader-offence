@@ -44,6 +44,7 @@ import {
 import { buildPurpleMatrixResponse, promoteFindingToSocGrc, pushOffenceSummaryToSoc, pushRetestSyncToSoc } from "./purple-bridge.mjs";
 import { runExternalRecon, runJwtAudit } from "./recon.mjs";
 import { verifyTotpCode } from "./totp.mjs";
+import { buildGitHubOAuthStart, verifyGitHubOAuthCallback } from "./github-oauth.mjs";
 
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -223,6 +224,37 @@ export default {
       if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
         const cookie = clearOperatorSessionCookie(url.protocol === "https:");
         return jsonRes({ ok: true, authenticated: false }, 200, { "Set-Cookie": cookie });
+      }
+
+      if (url.pathname === "/api/v1/auth/github/start" && request.method === "GET") {
+        return buildGitHubOAuthStart(request, env, "/api/v1/auth/github/callback");
+      }
+
+      if (url.pathname === "/api/v1/auth/github/callback" && request.method === "GET") {
+        const allowed = await checkNativeOrEdgeRateLimit(env?.AUTH_LIMITER, `gh_oauth:${clientIp}`, 10);
+        if (!allowed) {
+          return new Response(null, { status: 302, headers: { Location: `${url.origin}/?oauth_error=rate_limited`, "Cache-Control": "no-store" } });
+        }
+        const cb = await verifyGitHubOAuthCallback(request, env, "/api/v1/auth/github/callback");
+        const headers = new Headers({ "Cache-Control": "no-store" });
+        headers.append("Set-Cookie", cb.clearCookie);
+        if (!cb.ok) {
+          headers.set("Location", `${url.origin}/?oauth_error=${encodeURIComponent(cb.reason)}`);
+          return new Response(null, { status: 302, headers });
+        }
+        const actorObj = { subject_id: `gh-${cb.login}`, email: cb.email, role: "red_team_lead" };
+        const sessionCookie = await createOperatorSessionCookie(actorObj, env, url.protocol === "https:", {
+          mfa: false,
+          mfa_at: null,
+        });
+        headers.append("Set-Cookie", sessionCookie);
+        await appendOffenceAudit(env, {
+          event_type: "github_oauth_login",
+          actor_id: cb.email,
+          payload: { github_login: cb.login },
+        }).catch(() => {});
+        headers.set("Location", `${url.origin}/`);
+        return new Response(null, { status: 302, headers });
       }
 
       // Probe sensor machine-to-machine routes (authenticated via dedicated HMAC-SHA256 sensor key!)
