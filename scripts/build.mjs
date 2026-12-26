@@ -82,6 +82,9 @@ const workerConfig = {
     OWNERSHIP_HMAC_SECRET: { type: "secret" },
     TOTP_MFA_SECRET: { type: "secret" },
     SESSION_SIGNING_SECRET: { type: "secret" },
+    GITHUB_OAUTH_ALLOWED_USERS: { type: "text", value: "pedrohmaiaoliv" },
+    GITHUB_OAUTH_CLIENT_ID: { type: "secret" },
+    GITHUB_OAUTH_CLIENT_SECRET: { type: "secret" },
   },
   manifest: {
     type: "complete",
