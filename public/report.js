@@ -198,74 +198,8 @@
     );
   }
 
-  function exportPcapPdf(report) {
-    if (!report) return;
-    const fRows = (report.findings || [])
-      .map(
-        (f) =>
-          `<tr><td><span class="sev sev-${escHtml(f.severity)}">${escHtml(f.severity)}</span></td>` +
-          `<td><strong>${escHtml(f.id)}</strong> (${escHtml(f.mitre || "-")})</td>` +
-          `<td><strong>${escHtml(f.title)}</strong><br/><code>${escHtml(f.evidence)}</code></td></tr>`
-      )
-      .join("");
-    const pRows = (report.packets || [])
-      .slice(0, 40)
-      .map(
-        (p) =>
-          `<tr><td>${escHtml(p.no)}</td><td>${escHtml(p.time)}</td><td>${escHtml(p.src)}</td><td>${escHtml(p.dst)}</td><td>${escHtml(p.proto)}</td><td>${escHtml(p.length)}</td><td>${escHtml(p.info)}</td></tr>`
-      )
-      .join("");
-    const sections =
-      `<h2>Achados Forenses DFIR (N2 / N3)</h2>` +
-      (fRows
-        ? `<table><thead><tr><th>Sev</th><th>Regra / MITRE</th><th>Descrição &amp; Evidência</th></tr></thead><tbody>${fRows}</tbody></table>`
-        : `<p>Nenhuma anomalia forense crítica detectada.</p>`) +
-      `<h2>Amostra de Pacotes Decodificados (Wireshark View)</h2>` +
-      `<table><thead><tr><th>#</th><th>Tempo (s)</th><th>Origem</th><th>Destino</th><th>Proto</th><th>Bytes</th><th>Info (DPI)</th></tr></thead><tbody>${pRows}</tbody></table>`;
-
-    openPrintableReport(
-      `Dossiê Forense de Rede (Wireshark PCAP · DFIR)`,
-      `Arquivo: ${report.filename} · Formato: ${String(report.format || "pcap").toUpperCase()} · Análise: ${report.analysis_id}`,
-      [
-        { label: "Pacotes", value: report.total_packets || 0 },
-        { label: "Fluxos 5-Tupla", value: report.flows?.length || 0 },
-        { label: "DNS / TLS SNI", value: `${report.dns_queries?.length || 0} / ${report.tls_snis?.length || 0}` },
-        { label: "Alertas DFIR", value: report.findings?.length || 0 },
-      ],
-      sections,
-      report.artifact_sha256 || report.analysis_id
-    );
-  }
-
-  function buildCollectorSnippet(osType, originUrl) {
-    const base = String(originUrl || window.location.origin).replace(/\/$/, "");
-    if (osType === "windows") {
-      return (
-        `# Crusader SOC Collector (Windows PowerShell — Wazuh / Sysmon -> OCSF HMAC-SHA256)\n` +
-        `$Secret = "<SEU_INGEST_HMAC_SECRET>"\n` +
-        `$Url = "${base}/api/v1/ingest/ocsf"\n` +
-        `$Body = '{"timestamp":"' + (Get-Date).ToUniversalTime().ToString("o") + '","rule":{"id":"9001","level":10,"description":"PowerShell EncodedCommand","mitre":{"id":["T1059"]}},"agent":{"name":"' + $env:COMPUTERNAME + '","ip":"192.168.15.10"}}'\n` +
-        `$Ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n` +
-        `$Hmac = New-Object System.Security.Cryptography.HMACSHA256([Text.Encoding]::UTF8.GetBytes($Secret))\n` +
-        `$Sig = ([BitConverter]::ToString($Hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("$Ts.$Body")))).Replace("-","").ToLower()\n` +
-        `Invoke-RestMethod -Method Post -Uri $Url -Headers @{"X-Crusader-Source"="wazuh";"X-Crusader-Timestamp"="$Ts";"X-Crusader-Signature"="sha256=$Sig"} -ContentType "application/json" -Body $Body`
-      );
-    }
-    return (
-      `# Crusader SOC Collector (Linux Bash — Wazuh / Suricata -> OCSF HMAC-SHA256)\n` +
-      `SECRET="<SEU_INGEST_HMAC_SECRET>"\n` +
-      `URL="${base}/api/v1/ingest/ocsf"\n` +
-      `BODY='{"timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","rule":{"id":"5710","level":12,"description":"SSH Brute Force / T1110","mitre":{"id":["T1110"]}},"agent":{"name":"'"$(hostname)"'","ip":"10.0.0.15"}}'\n` +
-      `TS=$(date +%s)\n` +
-      `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')\n` +
-      `curl -sS -X POST "$URL" -H "Content-Type: application/json" -H "X-Crusader-Source: wazuh" -H "X-Crusader-Timestamp: $TS" -H "X-Crusader-Signature: sha256=$SIG" -d "$BODY"`
-    );
-  }
-
   window.CrusaderProductSuite = {
     downloadJson,
     exportPentestPdf,
-    exportPcapPdf,
-    buildCollectorSnippet,
   };
 })();

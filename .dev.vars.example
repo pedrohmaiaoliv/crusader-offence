@@ -1,0 +1,13 @@
+# Crusader Offence — Local development secrets template (copy to .dev.vars; NEVER commit .dev.vars)
+OPERATOR_ACCESS_KEY=replace-with-strong-32-char-operator-key
+SESSION_SIGNING_SECRET=replace-with-dedicated-32-char-session-secret
+TOTP_MFA_SECRET=replace-with-base32-totp-secret
+PROBE_HMAC_SECRET=replace-with-dedicated-32-char-red-probe-hmac-secret
+AGENT_IMPORT_TOKEN=replace-with-dedicated-32-char-agent-import-token
+OWNERSHIP_HMAC_SECRET=replace-with-dedicated-32-char-dns-txt-hmac-secret
+INTERNAL_BRIDGE_SECRET=replace-with-shared-purple-bridge-hmac-secret
+SUITE_INTERNAL_TOKEN=replace-with-shared-suite-internal-token
+DEEPSEEK_API_KEY=
+# Optional Cloudflare Access SSO
+# CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# CF_ACCESS_AUD=replace-with-cf-access-audience-tag

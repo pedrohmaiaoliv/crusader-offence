@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
   <header class="topbar">
     <div class="topbar-row">
       <div class="brand">
@@ -30,19 +31,19 @@
           <button id="btn-suite-switcher" class="ghost" type="button" title="Alternar entre aplicações da Suíte Crusader">⊞ Suíte ▾</button>
           <div id="suite-menu" class="dropdown-menu" role="menu">
             <div class="dropdown-head">
-              <div style="font-weight:600;font-size:12.5px;">Suíte Crusader</div>
-              <div class="muted" style="font-size:11.5px;">Blue Team · Red Team · OSINT</div>
+              <div class="csp-off-01">Suíte Crusader</div>
+              <div class="muted csp-off-02">Blue Team · Red Team · OSINT</div>
             </div>
             <a class="dropdown-item" href="https://crusader-soc.crusader-ciber.workers.dev/">
-              <span><span class="app-dot" style="background:#38bdf8;margin-right:8px;"></span><strong>Crusader SOC</strong><div class="muted" style="font-size:11px;margin-left:16px;">Blue Team · SIEM · SOAR · GRC</div></span>
+              <span><span class="app-dot csp-off-03"></span><strong>Crusader SOC</strong><div class="muted csp-off-04">Blue Team · SIEM · SOAR · GRC</div></span>
               <span class="muted">↗</span>
             </a>
             <a class="dropdown-item current" href="https://crusader-offence.crusader-ciber.workers.dev/">
-              <span><span class="app-dot" style="background:#f43f5e;margin-right:8px;"></span><strong>Crusader Offence</strong><div class="muted" style="font-size:11px;margin-left:16px;">Red Team · Pentest Híbrido</div></span>
+              <span><span class="app-dot csp-off-05"></span><strong>Crusader Offence</strong><div class="muted csp-off-04">Red Team · Pentest Híbrido</div></span>
               <span class="badge sev-critical">Ativo</span>
             </a>
             <a class="dropdown-item" href="https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev/" target="_blank" rel="noopener noreferrer">
-              <span><span class="app-dot" style="background:#a855f7;margin-right:8px;"></span><strong>Kingdom of Cyber</strong><div class="muted" style="font-size:11px;margin-left:16px;">Mapa Global OSINT &amp; Notícias</div></span>
+              <span><span class="app-dot csp-off-06"></span><strong>Kingdom of Cyber</strong><div class="muted csp-off-04">Mapa Global OSINT &amp; Notícias</div></span>
               <span class="muted">↗</span>
             </a>
           </div>
@@ -51,22 +52,22 @@
         <div class="menu-wrap">
           <button id="btn-user-menu" class="user-trigger" type="button" title="Conta &amp; Sessão Zero Trust">
             <span id="user-avatar" class="user-avatar">RT</span>
-            <span id="user-label" style="font-size:12.5px;font-weight:600;">Red Team</span>
+            <span class="csp-off-07" id="user-label">Red Team</span>
           </button>
           <div id="user-menu" class="dropdown-menu" role="menu">
             <div class="dropdown-head">
-              <div id="user-email" style="font-weight:600;font-size:12.5px;">demo-red@crusader-offence.local</div>
-              <div id="user-meta" class="muted mono" style="font-size:11px;">Modo Demo · MFA ativo</div>
+              <div class="csp-off-01" id="user-email">demo-red@crusader-offence.local</div>
+              <div id="user-meta" class="muted mono csp-off-08">Modo Demo · MFA ativo</div>
             </div>
-            <label id="offence-demo-switcher" class="field-inline" style="padding:6px 8px;">Perfil (Lab):
-              <select id="offence-actor" style="flex:1;">
+            <label id="offence-demo-switcher" class="field-inline csp-off-09">Perfil (Lab):
+              <select class="csp-off-10" id="offence-actor">
                 <option value="red_team:demo-red">Red Team Lead</option>
                 <option value="appsec:demo-appsec">AppSec Engineer</option>
                 <option value="purple_team:demo-purple">Purple Team</option>
               </select>
             </label>
-            <a id="user-logout-link" class="dropdown-item" href="/cdn-cgi/access/logout" style="display:none;color:#fda4af;">Encerrar Sessão SSO</a>
-            <button id="btn-operator-logout" class="dropdown-item" type="button" style="display:none;color:#fda4af;width:100%;background:none;border:none;cursor:pointer;text-align:left;">🔒 Encerrar Sessão Operador</button>
+            <a id="user-logout-link" class="dropdown-item csp-off-11" href="/cdn-cgi/access/logout">Encerrar Sessão SSO</a>
+            <button id="btn-operator-logout" class="dropdown-item csp-off-12" type="button">🔒 Encerrar Sessão Operador</button>
           </div>
         </div>
       </div>
@@ -114,7 +115,7 @@
       </div>
     </aside>
 
-    <main class="workspace">
+    <main id="main-content" class="workspace">
       <!-- ==================== 0. ENGAGEMENTS & ESCOPOS AUTORIZADOS (RoE + KILL SWITCH) ==================== -->
       <div id="pane-engagements" class="view-pane">
         <div class="grid-2">
@@ -123,16 +124,16 @@
               <h2>Novo Engagement / Escopo Autorizado (RoE)</h2>
               <span class="badge sev-critical">Janela · CIDRs · Kill Switch</span>
             </div>
-            <p class="muted" style="margin:0 0 6px 0;">
+            <p class="muted csp-off-13">
               Cadastre o ambiente autorizado antes de rodar o Red Probe ou DAST. Fora do CIDR/domínio aprovado, fora da janela ou com o Kill Switch ligado, qualquer execução é bloqueada automaticamente.
             </p>
-            <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="csp-off-14">
               <input id="eng-name" class="input" type="text" placeholder="Nome do Engagement / Cliente (ex: Lab Interno · Sede)" />
               <input id="eng-auth-by" class="input" type="text" placeholder="Autorizado por (ex: Diretoria TI / Contrato #2026-01)" />
               <input id="eng-cidrs" class="input mono" type="text" placeholder="Sub-redes RFC1918 autorizadas (ex: 192.168.15.0/24, 10.0.10.0/24)" />
               <input id="eng-domains" class="input mono" type="text" placeholder="Domínios autorizados (ex: crusader-soc.crusader-ciber.workers.dev, *.empresa.com.br)" />
               <div class="btn-row">
-                <input id="eng-hours" class="input" style="max-width:160px;" type="number" min="1" max="720" value="24" placeholder="Janela (horas)" />
+                <input id="eng-hours" class="input csp-off-15" type="number" min="1" max="720" value="24" placeholder="Janela (horas)" />
                 <select id="eng-profile" aria-label="Perfil de Intensidade">
                   <option value="safe_passive">Seguro / Leve (safe_passive)</option>
                   <option value="standard_discovery" selected>Descoberta Padrão (standard_discovery)</option>
@@ -148,7 +149,7 @@
               <h2>Escopos Cadastrados &amp; Kill Switch de Emergência</h2>
               <button id="btn-eng-refresh" class="ghost" type="button">↻ Atualizar</button>
             </div>
-            <div id="engagements-list" class="list" style="max-height:360px;"></div>
+            <div id="engagements-list" class="list csp-off-16"></div>
           </section>
         </div>
       </div>
@@ -161,7 +162,7 @@
             <span class="badge sev-critical">crt.sh · DoH · Takeover · GraphQL</span>
           </div>
           <div class="btn-row">
-            <input id="recon-domain" class="input" style="flex:1;" type="text" placeholder="Digite o domínio autorizado (ex: crusader-soc.crusader-ciber.workers.dev ou suaempresa.com.br)" />
+            <input id="recon-domain" class="input csp-off-10" type="text" placeholder="Digite o domínio autorizado (ex: crusader-soc.crusader-ciber.workers.dev ou suaempresa.com.br)" />
             <button id="btn-run-recon" class="primary" type="button">🔍 Rodar Recon Externo</button>
           </div>
           <div class="chip-row">
@@ -169,7 +170,7 @@
             <label class="field-inline"><input id="recon-subs" type="checkbox" checked /> Descobrir Subdomínios (crt.sh)</label>
             <label class="field-inline"><input id="recon-graphql" type="checkbox" /> Testar GraphQL Introspection (/graphql)</label>
           </div>
-          <div id="recon-surface-box" class="card muted mono" style="display:none;"></div>
+          <div id="recon-surface-box" class="card muted mono csp-off-17"></div>
         </section>
       </div>
 
@@ -181,25 +182,25 @@
             <span id="local-scanner-badge" class="badge sev-medium">Verificando modo...</span>
           </div>
           <div class="btn-row">
-            <input id="local-scan-target" class="input" style="flex:1;min-width:220px;" type="text" value="127.0.0.1" placeholder="Rede inteira ou IP (ex: 192.168.15.0/24, 192.168.15.1-50, 127.0.0.1)" />
+            <input id="local-scan-target" class="input csp-off-18" type="text" value="127.0.0.1" placeholder="Rede inteira ou IP (ex: 192.168.15.0/24, 192.168.15.1-50, 127.0.0.1)" />
             <select id="local-scan-profile" aria-label="Perfil de Portas">
               <option value="fast">Rápido (16 portas críticas)</option>
               <option value="standard" selected>Padrão (27 portas)</option>
               <option value="deep">Profundo (34 portas)</option>
             </select>
-            <input id="local-scan-ports" class="input" style="max-width:190px;" type="text" placeholder="Portas extras (opcional)" />
-            <select id="internal-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+            <input id="local-scan-ports" class="input csp-off-19" type="text" placeholder="Portas extras (opcional)" />
+            <select class="csp-off-20" id="internal-engagement-select" aria-label="Engagement RoE (Opcional)">
               <option value="">Sem Engagement vinculado</option>
             </select>
             <label class="field-inline"><input id="local-scan-roe" type="checkbox" checked /> Rede Autorizada</label>
             <button id="btn-local-live-scan" class="primary" type="button">🔍 Escanear Rede Agora</button>
           </div>
-          <div id="detected-subnets-bar" class="chip-row" style="margin-top:2px;"></div>
-          <div id="probes-status-bar" class="card" style="display:none;padding:10px 12px;">
-            <div class="btn-row" style="justify-content:space-between;">
+          <div id="detected-subnets-bar" class="chip-row csp-off-21"></div>
+          <div id="probes-status-bar" class="card csp-off-22">
+            <div class="btn-row csp-off-23">
               <div>
                 <strong>🛰️ Sensores Red Probe (Nuvem ↔ Rede Interna):</strong>
-                <span id="probes-list-text" class="muted mono" style="margin-left:8px;">Verificando sensores online...</span>
+                <span id="probes-list-text" class="muted mono csp-off-24">Verificando sensores online...</span>
               </div>
               <div class="btn-row">
                 <button id="btn-toggle-probe-power" class="ghost" type="button" title="Ativar ou pausar a execução de scans no Red Probe pela nuvem">⏸ Pausar Probe</button>
@@ -218,17 +219,17 @@
               <h2>Conectar Red Probe Permanente ou Agente Avulso</h2>
               <span class="badge sev-info">Conexão Segura de Saída · HMAC-SHA256</span>
             </div>
-            <p class="muted" style="margin:0;">
+            <p class="muted csp-off-25">
               Para escanear sua rede inteira <strong>direto da nuvem</strong> (estilo Nessus / NodeZero), rode o <strong>Red Probe</strong> 1 vez na rede interna ou use um scanner avulso:
             </p>
             <div class="btn-row">
-              <input id="agent-target" class="input" style="max-width:180px;" type="text" value="192.168.15.0/24" placeholder="Sub-rede /24" />
+              <input id="agent-target" class="input csp-off-26" type="text" value="192.168.15.0/24" placeholder="Sub-rede /24" />
               <button id="btn-agent-probe" class="primary" type="button">🛰️ Red Probe (Nuvem↔LAN)</button>
               <button id="btn-agent-win" class="ghost" type="button">Windows PS</button>
               <button id="btn-agent-lin" class="ghost" type="button">Linux Python /24</button>
               <button id="btn-agent-copy" class="ghost" type="button">📋 Copiar</button>
             </div>
-            <pre id="agent-script-box" class="box mono" style="max-height:190px;">Clique em 'Red Probe (Nuvem↔LAN)' para conectar sua rede interna permanentemente ao Crusader Offence na nuvem, ou gere o scanner PowerShell/Python.</pre>
+            <pre id="agent-script-box" class="box mono csp-off-27">Clique em 'Red Probe (Nuvem↔LAN)' para conectar sua rede interna permanentemente ao Crusader Offence na nuvem, ou gere o scanner PowerShell/Python.</pre>
           </section>
 
           <section class="panel">
@@ -237,7 +238,7 @@
               <button id="btn-internal-sample" class="ai-btn" type="button">⚡ Testar Lab Rede Interna (Nmap)</button>
             </div>
             <div class="btn-row">
-              <input id="internal-file" type="file" accept=".xml,.json,.jsonl,.txt" class="input" style="max-width:260px;" />
+              <input id="internal-file" type="file" accept=".xml,.json,.jsonl,.txt" class="input csp-off-28" />
               <select id="internal-format" aria-label="Formato">
                 <option value="auto">Detectar automático</option>
                 <option value="nmap">Nmap XML (-oX)</option>
@@ -262,11 +263,11 @@
               <input id="dast-url" class="input" type="text" placeholder="https://crusader-soc.crusader-ciber.workers.dev/ (ou qualquer URL pública)" />
               <button id="btn-verify-ownership" class="ghost" type="button" title="Consultar registro DNS TXT crusader-verify via Cloudflare DoH">🛡️ Verificar Posse DNS TXT</button>
             </div>
-            <div id="dast-ownership-status" class="muted mono" style="font-size:11.5px;display:none;"></div>
+            <div id="dast-ownership-status" class="muted mono csp-off-29"></div>
             <textarea id="dast-html" class="code-textarea" placeholder="Opcional: cole HTML bruto para inspeção offline (CSRF, DOM-XSS, SRI, secrets)..."></textarea>
-            <div class="btn-row" style="justify-content:space-between;">
+            <div class="btn-row csp-off-23">
               <div class="chip-row">
-                <select id="dast-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+                <select class="csp-off-20" id="dast-engagement-select" aria-label="Engagement RoE (Opcional)">
                   <option value="">Sem Engagement vinculado</option>
                 </select>
                 <label class="field-inline"><input id="dast-roe" type="checkbox" checked /> Escopo (RoE)</label>
@@ -283,7 +284,7 @@
               <button id="btn-jwt-sample" class="ghost" type="button">Exemplo JWT Vulnerável</button>
             </div>
             <textarea id="jwt-input" class="code-textarea" placeholder="Cole um token JWT (eyJhbGciOi...) para auditar alg=none, ausência de exp, kid injection, jku/x5u e vazamento de PII/segredos no payload..."></textarea>
-            <div class="btn-row" style="justify-content:flex-end;">
+            <div class="btn-row csp-off-30">
               <button id="btn-run-jwt" class="ai-btn" type="button">🔐 Auditar JWT</button>
             </div>
           </section>
@@ -298,11 +299,11 @@
             <span class="badge sev-ai">17 Regras · OSV.dev · DeepSeek Patch</span>
           </div>
           <div class="btn-row">
-            <input id="sast-filename" class="input" style="max-width:220px;" type="text" value="app.js" placeholder="app.js ou package.json" />
+            <input id="sast-filename" class="input csp-off-31" type="text" value="app.js" placeholder="app.js ou package.json" />
             <button id="btn-sast-sample" class="ghost" type="button">Carregar Exemplo Vulnerável</button>
           </div>
           <textarea id="sast-code" class="code-textarea" placeholder="Cole código JS/TS/Python/SQL/Dockerfile ou package.json para análise estática + CVEs OSV.dev..."></textarea>
-          <div class="btn-row" style="justify-content:space-between;">
+          <div class="btn-row csp-off-23">
             <label class="field-inline"><input id="sast-ai-patch" type="checkbox" checked /> Gerar Patch Seguro com DeepSeek</label>
             <button id="btn-run-sast" class="ai-btn" type="button">Analisar SAST/SCA</button>
           </div>
@@ -317,13 +318,13 @@
               <h2>Auditor de Agentes IA, MCP &amp; System Prompts</h2>
               <button id="btn-aiaudit-sample" class="ghost" type="button">Carregar Exemplo MCP Vulnerável</button>
             </div>
-            <p class="muted" style="margin:0 0 6px 0;">
+            <p class="muted csp-off-13">
               Detecta <strong>Excessive Agency</strong> (tools sem HITL), credenciais hardcoded em <code>mcp.json</code>, transporte sem TLS, pacotes <code>npx</code> sem versão pinada, falta de fronteira anti-Prompt Injection e risco de <em>Denial of Wallet</em> (OWASP LLM/Agentic · MITRE ATLAS · ISO 42001).
             </p>
             <input id="aiaudit-name" class="input" type="text" value="mcp-agent-prod" placeholder="Nome do Agente ou Servidor MCP" />
             <textarea id="aiaudit-config" class="code-textarea" placeholder='Cole aqui seu mcp.json, manifest de tools do agente ou config de AI Gateway...'></textarea>
-            <textarea id="aiaudit-prompt" class="code-textarea" style="min-height:90px;" placeholder="Opcional: cole o System Prompt do agente para verificar fronteiras anti-Prompt Injection / System Prompt Leak..."></textarea>
-            <div class="btn-row" style="justify-content:flex-end;">
+            <textarea id="aiaudit-prompt" class="code-textarea csp-off-32" placeholder="Opcional: cole o System Prompt do agente para verificar fronteiras anti-Prompt Injection / System Prompt Leak..."></textarea>
+            <div class="btn-row csp-off-30">
               <button id="btn-run-aiaudit-config" class="ai-btn" type="button">🤖 Auditar Agente / MCP</button>
             </div>
           </section>
@@ -333,18 +334,18 @@
               <h2>Auditoria de Endpoint LLM / MCP / Vector DB</h2>
               <span class="badge sev-critical">Read-Only · Anti-SSRF · RoE</span>
             </div>
-            <p class="muted" style="margin:0 0 6px 0;">
+            <p class="muted csp-off-13">
               Verifica exposição não autenticada de catálogos de modelos (<code>/api/tags</code> Ollama, <code>/v1/models</code> OpenAI-compat, <code>/collections</code> Qdrant), TLS e proteção contra <em>Denial of Wallet</em> (Rate Limit) em endpoints públicos autorizados.
             </p>
-            <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="csp-off-14">
               <input id="aiend-url" class="input" type="text" placeholder="https://ai-gateway.suaempresa.com.br/" />
               <div class="chip-row">
-                <select id="aiend-engagement-select" aria-label="Engagement RoE (Opcional)" style="max-width:210px;">
+                <select class="csp-off-20" id="aiend-engagement-select" aria-label="Engagement RoE (Opcional)">
                   <option value="">Sem Engagement vinculado</option>
                 </select>
                 <label class="field-inline"><input id="aiend-roe" type="checkbox" checked /> Escopo Autorizado (RoE)</label>
               </div>
-              <div class="btn-row" style="justify-content:flex-end;">
+              <div class="btn-row csp-off-30">
                 <button id="btn-run-aiend" class="primary" type="button">🛡️ Auditar Endpoint de IA</button>
               </div>
             </div>
@@ -373,10 +374,10 @@
               <button id="btn-refresh-purple" class="primary" type="button">↻ Atualizar Matriz</button>
             </div>
           </div>
-          <p class="muted" style="margin:0 0 10px 0;">
+          <p class="muted csp-off-33">
             Cruza ao vivo os scans e retestes do <strong>Crusader Offence</strong> com as detecções reais do <strong>Crusader SOC</strong> (Wazuh + Sigma 01–14 + MITRE ATLAS) via Service Binding assinado.
           </p>
-          <div id="purple-kpi-row" class="chip-row" style="margin-bottom:10px;"></div>
+          <div id="purple-kpi-row" class="chip-row csp-off-34"></div>
           <div id="purple-matrix-rows" class="list"></div>
         </section>
       </div>
@@ -393,9 +394,9 @@
           </div>
         </div>
         <div id="pentest-owasp-bars" class="hbar-list"></div>
-        <div id="pentest-hosts-box" style="display:none;flex-direction:column;gap:8px;">
-          <div class="btn-row" style="justify-content:space-between;">
-            <strong style="font-size:13px;color:var(--accent-strong);">Inventário de Hosts &amp; Portas Abertas Descobertas (Nmap / TCP Live View)</strong>
+        <div class="csp-off-35" id="pentest-hosts-box">
+          <div class="btn-row csp-off-23">
+            <strong class="csp-off-36">Inventário de Hosts &amp; Portas Abertas Descobertas (Nmap / TCP Live View)</strong>
             <span id="pentest-hosts-meta" class="muted mono"></span>
           </div>
           <div class="net-table-wrap">
@@ -407,13 +408,13 @@
             </table>
           </div>
         </div>
-        <div id="pentest-chains-box" class="list" style="max-height:220px;"></div>
+        <div id="pentest-chains-box" class="list csp-off-37"></div>
         <div id="pentest-coverage-box" class="chip-row"></div>
         <div id="pentest-js-box" class="muted mono"></div>
         <div id="pentest-findings-list" class="list">
           <span class="muted">Execute Recon Externo, Scan de Rede Interna (Nmap/Agente), Web DAST, JWT Audit ou SAST acima para gerar o laudo unificado + Attack Chains + Purple Team.</span>
         </div>
-        <div id="pentest-ai-box" class="card" style="display:none;border-color:rgba(168,85,247,0.4);">
+        <div id="pentest-ai-box" class="card csp-off-38">
           <strong>Parecer &amp; Patch Sugerido (DeepSeek AppSec N2):</strong>
           <pre id="pentest-ai-text" class="box mono"></pre>
         </div>
@@ -421,31 +422,31 @@
     </main>
   </div>
 
-  <div id="auth-gate" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(5,7,14,0.88);backdrop-filter:blur(10px);align-items:center;justify-content:center;padding:20px;">
-    <form id="auth-login-form" class="panel" style="width:100%;max-width:420px;border-color:rgba(244,63,94,0.55);box-shadow:0 0 40px rgba(244,63,94,0.18);">
-      <div class="panel-head" style="margin-bottom:10px;">
+  <div class="csp-off-39" id="auth-gate">
+    <form id="auth-login-form" class="panel csp-off-40">
+      <div class="panel-head csp-off-34">
         <h2>🔐 Crusader Offence · Acesso Zero Trust</h2>
         <span class="badge sev-critical">PRODUÇÃO</span>
       </div>
-      <p class="muted" style="font-size:12.5px;margin-bottom:12px;">Ambiente blindado em modo <code>production</code>. Informe seu e-mail, a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) e, opcionalmente, seu código <strong>2FA (TOTP)</strong>.</p>
-      <div style="display:flex;flex-direction:column;gap:10px;">
+      <p class="muted csp-off-41">Ambiente blindado em modo <code>production</code>. Informe seu e-mail, a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) e, opcionalmente, seu código <strong>2FA (TOTP)</strong>.</p>
+      <div class="csp-off-42">
         <input id="login-email" class="input" type="email" placeholder="operador@suaempresa.com" autocomplete="username" required />
         <input id="login-key" class="input mono" type="password" placeholder="Cole sua OPERATOR_ACCESS_KEY" autocomplete="current-password" required />
         <input id="login-totp" class="input mono" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="Código 2FA TOTP (6 dígitos — opcional)" autocomplete="one-time-code" />
-        <div id="login-error" style="display:none;color:#fda4af;font-size:12px;"></div>
+        <div class="csp-off-43" id="login-error"></div>
         <button id="btn-login-submit" class="primary" type="submit">Autenticar Sessão Red Team</button>
       </div>
     </form>
   </div>
 
-  <dialog id="offence-stepup-dialog" aria-modal="true" aria-labelledby="stepup-dialog-title" style="background:#0d111d;color:#f1f5f9;border:1px solid rgba(244,63,94,0.55);border-radius:12px;padding:20px;max-width:420px;width:92%;">
-    <form id="offence-stepup-form" method="dialog" style="display:flex;flex-direction:column;gap:10px;">
-      <div class="panel-head" style="margin-bottom:4px;">
+  <dialog class="csp-off-44" id="offence-stepup-dialog" aria-modal="true" aria-labelledby="stepup-dialog-title">
+    <form class="csp-off-42" id="offence-stepup-form" method="dialog">
+      <div class="panel-head csp-off-45">
         <h2 id="stepup-dialog-title">🔐 Step-Up 2FA (TOTP) Obrigatório</h2>
       </div>
-      <p class="muted" style="font-size:12.5px;margin:0;">Operação sensível exige confirmação recente (janela 15 min). Informe o código de 6 dígitos do seu autenticador:</p>
+      <p class="muted csp-off-46">Operação sensível exige confirmação recente (janela 15 min). Informe o código de 6 dígitos do seu autenticador:</p>
       <input id="stepup-totp-input" class="input mono" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="Código TOTP (6 dígitos)" autocomplete="one-time-code" required />
-      <div class="btn-row" style="justify-content:flex-end;margin-top:4px;">
+      <div class="btn-row csp-off-47">
         <button id="btn-stepup-cancel" class="ghost" type="button">Cancelar</button>
         <button id="btn-stepup-confirm" class="primary" type="submit">Confirmar 2FA</button>
       </div>

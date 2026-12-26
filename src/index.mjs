@@ -4,7 +4,6 @@ import {
   clearOperatorSessionCookie,
   createOperatorSessionCookie,
   resolveActor,
-  signPurpleBridgeHeaders,
   timingSafeEqualStr,
   verifyAgentImportToken,
   verifyProbeRequest,
@@ -42,6 +41,7 @@ import {
   saveScanHistory,
   updateReportTlp,
 } from "./pentest.mjs";
+import { buildPurpleMatrixResponse, promoteFindingToSocGrc, pushOffenceSummaryToSoc } from "./purple-bridge.mjs";
 import { runExternalRecon, runJwtAudit } from "./recon.mjs";
 import { verifyTotpCode } from "./totp.mjs";
 
@@ -81,62 +81,6 @@ function parseJsonStrict(rawText) {
 
 const bearerFailLockout = new Map();
 
-function isValidOptScore(v) {
-  return v !== null && v !== undefined && v !== "" && typeof v !== "boolean" && Number.isFinite(Number(v));
-}
-
-async function pushOffenceSummaryToSoc(env, actorObj) {
-  if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") return;
-  if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) return;
-  try {
-    const hist = await listPentestHistory(env);
-    const list = Array.isArray(hist?.scans) ? hist.scans : [];
-    if (!list.length) return;
-    // Deduplicate by latest scan per (scan_type, target) so SOC Board does NOT double/triple penalize historical rescans
-    const latestPerTarget = new Map();
-    for (const s of list) {
-      const dedupKey = `${String(s?.scan_type || "scan").toLowerCase()}|${String(s?.target || "").toLowerCase()}`;
-      if (!latestPerTarget.has(dedupKey)) {
-        latestPerTarget.set(dedupKey, s);
-      }
-    }
-    const dedupScans = Array.from(latestPerTarget.values());
-    const validScores = dedupScans.filter((s) => isValidOptScore(s?.score)).map((s) => Number(s.score));
-    const avgScore = validScores.length
-      ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
-      : null;
-    const latest = list[0];
-    const payloadText = JSON.stringify({
-      scans_count: list.length,
-      unique_targets_count: dedupScans.length,
-      avg_score: avgScore,
-      latest_score: isValidOptScore(latest?.score) ? Number(latest.score) : null,
-      latest_grade: latest?.grade || null,
-      latest_target: latest?.target || null,
-      open_critical_findings: dedupScans.reduce((a, s) => a + Number(s?.critical_count || 0), 0),
-      open_high_findings: dedupScans.reduce((a, s) => a + Number(s?.high_count || 0), 0),
-    });
-    const fwdHeaders = await signPurpleBridgeHeaders(
-      actorObj || { subject_id: "offence-sync", role: "grc_officer" },
-      payloadText,
-      env.INTERNAL_BRIDGE_SECRET,
-      {
-        method: "POST",
-        pathname: "/api/v2/purple/sync-summary",
-      }
-    );
-    await env.SOC_SVC.fetch(
-      new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/sync-summary", {
-        method: "POST",
-        headers: fwdHeaders,
-        body: payloadText,
-      })
-    );
-  } catch {
-    // Best-effort telemetry sync to SOC Board
-  }
-}
-
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -154,7 +98,7 @@ export default {
         if (!h.has("Content-Security-Policy")) {
           h.set(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
           );
         }
         return new Response(assetRes.body, { status: assetRes.status, statusText: assetRes.statusText, headers: h });
@@ -477,28 +421,28 @@ export default {
       }
 
       if (url.pathname === "/api/v1/targets/verify-ownership" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const target = body?.url || body?.domain || body?.hostname || "";
         const result = await verifyDomainOwnershipDnsTxt(env, target, { actorId: actor.subject_id });
         return jsonRes(result);
       }
 
       if (url.pathname === "/api/v1/dast" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = await runDastScan(null, env, body, { authCtx: actor, traceId });
         scheduleSummarySync();
         return jsonRes(report);
       }
 
       if (url.pathname === "/api/v1/sast" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = await runSastScan(null, env, body, { authCtx: actor, traceId });
         scheduleSummarySync();
         return jsonRes(report);
       }
 
       if (url.pathname === "/api/v1/recon" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         let engagementContext = null;
         const reconTarget = body?.domain || body?.url || "";
         if (body?.engagement_id && reconTarget) {
@@ -517,7 +461,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/jwt-audit" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = runJwtAudit(body, { authCtx: actor });
         await saveScanHistory(env, report);
         scheduleSummarySync();
@@ -525,7 +469,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/ai-audit/config" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = runAiConfigAudit(body, { authCtx: actor });
         await saveScanHistory(env, report);
         scheduleSummarySync();
@@ -533,7 +477,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/ai-audit/endpoint" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const report = await runAiEndpointAudit(env, body, { authCtx: actor });
         await saveScanHistory(env, report);
         scheduleSummarySync();
@@ -552,7 +496,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/probes/control" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         if (body?.enabled !== false) {
           requireStepUpIfConfigured("ativar Red Probe remoto");
         }
@@ -561,7 +505,7 @@ export default {
       }
 
       if (url.pathname === "/api/v1/probes/jobs" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const job = await enqueueProbeJob(env, body, actor);
         return jsonRes(job, 201);
       }
@@ -590,7 +534,7 @@ export default {
 
       const retestMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/retest$/.exec(url.pathname);
       if (retestMatch && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const updated = await recordFindingRetest(env, retestMatch[1], body, actor);
         scheduleSummarySync();
         return jsonRes({ ok: true, report: updated });
@@ -598,268 +542,21 @@ export default {
 
       const tlpMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/tlp$/.exec(url.pathname);
       if (tlpMatch && (request.method === "PATCH" || request.method === "POST")) {
-        const body = await request.json().catch(() => ({}));
+        const body = parseJsonStrict(await request.text());
         const updated = await updateReportTlp(env, tlpMatch[1], body?.tlp, actor);
         return jsonRes({ ok: true, scan_id: updated.scan_id, tlp: updated.tlp });
       }
 
       if (url.pathname === "/api/v1/purple/matrix" && request.method === "GET") {
-        const hist = await listPentestHistory(env);
-        const scans = Array.isArray(hist?.scans) ? hist.scans : [];
-        const redSummary = {
-          scans_total: scans.length,
-          total_findings: scans.reduce((s, r) => s + Number(r.findings_count || 0), 0),
-          critical_findings: scans.reduce((s, r) => s + Number(r.critical_count || 0), 0),
-          high_findings: scans.reduce((s, r) => s + Number(r.high_count || 0), 0),
-          retested_findings: scans.reduce((s, r) => s + Number(r.retested_count || 0), 0),
-          mitigated_findings: scans.reduce((s, r) => s + Number(r.mitigated_count || 0), 0),
-          by_type: scans.reduce((acc, r) => {
-            const k = r.scan_type || "other";
-            acc[k] = (acc[k] || 0) + 1;
-            return acc;
-          }, {}),
-        };
-
-        // Extract MITRE ATT&CK & ATLAS technique exposures from recent Offence reports for true Red x Blue correlation
-        const TECH_RE = /\b(?:AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b/gi;
-        const redTechStats = new Map();
-        const addRedTech = (techRaw, isOpen, scanId) => {
-          const tech = String(techRaw || "").toUpperCase();
-          if (!tech) return;
-          const cur = redTechStats.get(tech) || { technique_id: tech, total: 0, open: 0, mitigated: 0, scan_ids: new Set() };
-          cur.total += 1;
-          if (isOpen) cur.open += 1;
-          else cur.mitigated += 1;
-          if (scanId) cur.scan_ids.add(scanId);
-          redTechStats.set(tech, cur);
-        };
-
-        const recentScanIds = scans.slice(0, 10).map((s) => s.scan_id).filter(Boolean);
-        const recentReports = await Promise.all(recentScanIds.map((id) => getPentestReport(env, id).catch(() => null)));
-        for (const rep of recentReports) {
-          if (!rep) continue;
-          const findingTechStatus = new Map(); // tech -> { open: number, mitigated: number }
-          for (const f of rep.findings || []) {
-            const isOpen = (f?.retest_status || "open") !== "mitigated";
-            const blob = `${f?.owasp || ""} ${f?.title || ""} ${f?.id || ""}`;
-            const hits = blob.match(TECH_RE) || [];
-            // Also infer standard mappings for findings without explicit MITRE IDs
-            if (!hits.length) {
-              if (/CVE-|OSV|DAST-SQLI|DAST-RCE|SAST-SQLI|SAST-CMDI/i.test(blob)) hits.push("T1190");
-              else if (/JWT-|AUTH|CRED|SECRET/i.test(blob)) hits.push("T1078");
-              else if (/NET-PORT-/i.test(blob)) hits.push("T1046");
-            }
-            for (const t of new Set(hits.map((x) => x.toUpperCase()))) {
-              addRedTech(t, isOpen, rep.scan_id);
-              const ft = findingTechStatus.get(t) || { open: 0, mitigated: 0 };
-              if (isOpen) ft.open += 1;
-              else ft.mitigated += 1;
-              findingTechStatus.set(t, ft);
-            }
-          }
-          const hasOpenFinding = (rep.findings || []).some((f) => (f?.retest_status || "open") !== "mitigated");
-          for (const ch of rep.attack_chains || []) {
-            const hits = String(ch?.mitre || "").match(TECH_RE) || [];
-            const uniqHits = [...new Set(hits.map((x) => x.toUpperCase()))];
-            // Determine per-chain open status from its own findings if mapped; avoid re-opening already mitigated findings!
-            const mappedStatuses = uniqHits.map((t) => findingTechStatus.get(t)).filter(Boolean);
-            const chainIsOpen = mappedStatuses.length > 0
-              ? mappedStatuses.some((s) => s.open > 0)
-              : hasOpenFinding;
-            for (const t of uniqHits) {
-              if (findingTechStatus.has(t)) continue; // already accounted for by its finding(s)
-              addRedTech(t, chainIsOpen, rep.scan_id);
-            }
-          }
-        }
-
-        // Canonical matching:
-        // - MITRE ATLAS ("AML.T0051") matches exact ID or parent/child ("AML.T0051" <-> "AML.T0051.001"), NEVER cross-technique.
-        // - MITRE ATT&CK matches exact ID or parent<->child ("T1078" <-> "T1078.004"), NEVER sibling<->sibling ("T1078.001" !== "T1078.004")!
-        const isAtlasTech = (id) => /^AML\.T\d{4}/i.test(id);
-        const isSubtechnique = (id) =>
-          isAtlasTech(id) ? /^AML\.T\d{4}\.\d{3}$/i.test(id) : /^T\d{4}\.\d{3}$/i.test(id);
-        const matchedRedTechniques = new Set();
-
-        const matchRedStatsForTechnique = (blueTechId, extraTechs = []) => {
-          const blueList = [blueTechId, ...(Array.isArray(extraTechs) ? extraTechs : [])]
-            .filter(Boolean)
-            .map((t) => String(t).toUpperCase());
-          let total = 0;
-          let open = 0;
-          let mitigated = 0;
-          const seenRt = new Set();
-          for (const bt of blueList) {
-            const btAtlas = isAtlasTech(bt);
-            const btIsSub = isSubtechnique(bt);
-            for (const [rt, st] of redTechStats.entries()) {
-              if (seenRt.has(rt)) continue;
-              const rtAtlas = isAtlasTech(rt);
-              if (btAtlas !== rtAtlas) continue;
-              const rtIsSub = isSubtechnique(rt);
-              // Prevent generic honeytoken parent T1078 (SIGMA-03) from absorbing unrelated T1078.xxx subtechniques
-              const allowParentAbsorb = bt !== "T1078" && rt !== "T1078";
-              const isMatch =
-                rt === bt ||
-                (allowParentAbsorb && !btIsSub && rt.startsWith(`${bt}.`)) ||
-                (allowParentAbsorb && !rtIsSub && bt.startsWith(`${rt}.`));
-              if (isMatch) {
-                seenRt.add(rt);
-                matchedRedTechniques.add(rt);
-                total += st.total;
-                open += st.open;
-                mitigated += st.mitigated;
-              }
-            }
-          }
-          return { total, open, mitigated };
-        };
-
-        let socMatrix = null;
-        let bridgeStatus = "unavailable";
-        if (env?.SOC_SVC && typeof env.SOC_SVC.fetch === "function") {
-          let fwdHeaders = null;
-          if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
-            fwdHeaders = await signPurpleBridgeHeaders(actor, "", env.INTERNAL_BRIDGE_SECRET, {
-              method: "GET",
-              pathname: "/api/v2/purple/matrix",
-            });
-          } else if (env?.ENV_MODE === "local-demo") {
-            fwdHeaders = { "X-Crusader-Demo-Actor": `grc_officer:${actor.subject_id || "offence-local"}` };
-          }
-          if (fwdHeaders) {
-            try {
-              const socRes = await env.SOC_SVC.fetch(
-                new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/purple/matrix", {
-                  method: "GET",
-                  headers: fwdHeaders,
-                })
-              );
-              if (socRes.ok) {
-                socMatrix = await socRes.json();
-                bridgeStatus = "connected";
-              } else {
-                bridgeStatus = `soc_http_${socRes.status}`;
-              }
-            } catch {
-              bridgeStatus = "bridge_error";
-            }
-          }
-        }
-
-        const exposedAndBlind = [];
-        if (socMatrix && Array.isArray(socMatrix.matrix)) {
-          socMatrix.matrix = socMatrix.matrix.map((row) => {
-            const redMatch = matchRedStatsForTechnique(row.technique_id, row.extra_techniques);
-            const blueDetectedLive = Number(row.live_detections || 0) > 0;
-            let purpleQuadrant = "UNVALIDATED_GAP";
-            if (redMatch.open > 0 && !blueDetectedLive) {
-              purpleQuadrant = "EXPOSED_AND_BLIND";
-              exposedAndBlind.push({
-                rule_id: row.rule_id,
-                technique_id: row.technique_id,
-                framework: row.framework,
-                name: row.name,
-                red_open_exposures: redMatch.open,
-                blue_live_detections: 0,
-              });
-            } else if (redMatch.open > 0 && blueDetectedLive) {
-              purpleQuadrant = "EXPOSED_AND_DETECTED";
-            } else if (blueDetectedLive) {
-              purpleQuadrant = "VALIDATED_NO_OPEN_EXPOSURE";
-            }
-            return {
-              ...row,
-              red_exposed_count: redMatch.total,
-              red_open_count: redMatch.open,
-              red_mitigated_count: redMatch.mitigated,
-              purple_quadrant: purpleQuadrant,
-            };
-          });
-        }
-
-        // Surface open Red techniques that have NO Blue Sigma rule ONLY when SOC bridge returned a real matrix
-        if (socMatrix && Array.isArray(socMatrix.matrix)) {
-          for (const [rt, st] of redTechStats.entries()) {
-            if (st.open > 0 && !matchedRedTechniques.has(rt)) {
-              exposedAndBlind.push({
-                rule_id: null,
-                technique_id: rt,
-                framework: isAtlasTech(rt) ? "MITRE ATLAS" : "MITRE ATT&CK",
-                name: `Exposição Red sem regra Sigma mapeada (${rt})`,
-                status: "UNCOVERED_BY_SIGMA",
-                red_open_exposures: st.open,
-                blue_live_detections: 0,
-              });
-            }
-          }
-        }
-
         // NOTE: Do NOT call scheduleSummarySync() on GET (prevents KV + WORM write amplification on every UI refresh!)
-
-        return jsonRes({
-          ok: true,
-          generated_at: new Date().toISOString(),
-          bridge_status: bridgeStatus,
-          red_summary: redSummary,
-          red_techniques: Array.from(redTechStats.values()).map((v) => ({
-            technique_id: v.technique_id,
-            total: v.total,
-            open: v.open,
-            mitigated: v.mitigated,
-            scans_count: v.scan_ids.size,
-          })),
-          exposed_and_blind: exposedAndBlind,
-          blue_matrix: socMatrix,
-        });
+        return jsonRes(await buildPurpleMatrixResponse(env, actor));
       }
 
       if (url.pathname === "/api/v1/promote-grc" && request.method === "POST") {
         requireStepUpIfConfigured("promover risco ofensivo para o GRC do SOC");
-        const body = await request.json().catch(() => ({}));
-        if (!body?.title && !body?.id) {
-          throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Payload inválido: informe 'title' ou 'id' do achado");
-        }
-        if (!env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") {
-          throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "SOC_SVC Service Binding indisponível");
-        }
-        const techBlob = `${body.owasp || ""} ${body.title || ""} ${body.evidence || ""}`;
-        const inferredAtlas = /\b(AML\.T\d{4}(?:\.\d{3})?)\b/i.exec(techBlob)?.[1]?.toUpperCase() || null;
-        // Strip ATLAS tokens BEFORE extracting ATT&CK IDs so "AML.T0048" NEVER pollutes linked_mitre_id with "T0048"!
-        const attackOnlyBlob = techBlob.replace(/\bAML\.T\d{4}(?:\.\d{3})?\b/gi, " ");
-        const inferredMitre = /\b(T\d{4}(?:\.\d{3})?)\b/i.exec(attackOnlyBlob)?.[1]?.toUpperCase() || null;
-        const enrichedBody = {
-          ...body,
-          linked_atlas_id: body.linked_atlas_id || inferredAtlas,
-          linked_mitre_id: body.linked_mitre_id || inferredMitre,
-          category: body.category || (inferredAtlas || /^AI-/i.test(String(body.id || "")) ? "ai" : "cyber"),
-        };
-        const bodyText = JSON.stringify(enrichedBody);
-        let fwdHeaders;
-        if (env?.INTERNAL_BRIDGE_SECRET && env.INTERNAL_BRIDGE_SECRET.length >= 16) {
-          fwdHeaders = await signPurpleBridgeHeaders(actor, bodyText, env.INTERNAL_BRIDGE_SECRET, {
-            method: "POST",
-            pathname: "/api/v2/pentest/promote-risk",
-          });
-        } else if (env?.ENV_MODE === "local-demo") {
-          fwdHeaders = {
-            "Content-Type": "application/json",
-            "X-Crusader-Demo-Actor": `soc_lead:${actor.subject_id || "offence-local"}`,
-            "X-Crusader-Demo-MFA": "true",
-            "X-Crusader-Demo-Auth-Time": String(Math.floor(Date.now() / 1000)),
-          };
-        } else {
-          throw new AppError(ERROR_CODES.UPSTREAM_UNAVAILABLE, "INTERNAL_BRIDGE_SECRET não configurada para ponte Purple Team");
-        }
-        const socRes = await env.SOC_SVC.fetch(
-          new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/pentest/promote-risk", {
-            method: "POST",
-            headers: fwdHeaders,
-            body: bodyText,
-          })
-        );
-        const socJson = await socRes.json().catch(() => ({}));
-        return jsonRes({ bridged_via: "SOC_SVC", ...socJson }, socRes.status);
+        const body = parseJsonStrict(await request.text());
+        const promoted = await promoteFindingToSocGrc(env, body, actor);
+        return jsonRes(promoted.body, promoted.status);
       }
 
       return jsonRes({ error: { code: "NOT_FOUND", message: "Route not found", trace_id: traceId } }, 404);

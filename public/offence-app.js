@@ -102,14 +102,26 @@
 
       // Clean tabbed navigation between pentest phases
       function openPane(paneId) {
-        document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.getAttribute("data-pane") === paneId));
+        document.querySelectorAll(".nav-item").forEach((b) => {
+          const active = b.getAttribute("data-pane") === paneId;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
         document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + paneId));
         if (paneId === "history") loadHistory();
         if (paneId === "engagements") loadEngagements();
       }
       for (const btn of document.querySelectorAll(".nav-item")) {
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("aria-selected", btn.classList.contains("active") ? "true" : "false");
         btn.addEventListener("click", () => openPane(btn.getAttribute("data-pane")));
       }
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          el("suite-menu")?.classList.remove("open");
+          el("user-menu")?.classList.remove("open");
+        }
+      });
 
       // Suite Switcher & User Account dropdowns
       const toggleMenu = (menuId, otherId) => { el(otherId).classList.remove("open"); el(menuId).classList.toggle("open"); };
