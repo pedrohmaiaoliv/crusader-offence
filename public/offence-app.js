@@ -1156,6 +1156,36 @@
         });
       }
 
+      if (el("btn-run-aiguard")) {
+        el("btn-run-aiguard").addEventListener("click", async () => {
+          const btn = el("btn-run-aiguard");
+          btn.disabled = true;
+          btn.textContent = "Avaliando Guardrails...";
+          try {
+            const rep = await api("/api/v1/ai-audit/redteam", {
+              method: "POST",
+              body: JSON.stringify({
+                url: el("aiend-url").value.trim(),
+                model: el("aiguard-model")?.value.trim() || "gpt-4o-mini",
+                engagement_id: el("aiend-engagement-select")?.value || undefined,
+                authorized_scope: el("aiend-roe").checked,
+              }),
+            });
+            renderReport(rep);
+            el("sec-report").scrollIntoView({ behavior: "smooth", block: "start" });
+            showToast(
+              "🧪 Guardrails IA: Pass " + rep.guardrail_pass_rate + "% · ASR " + rep.attack_success_rate + "% (Grade " + rep.grade + ")",
+              rep.failed_cases > 0 ? "err" : "ok"
+            );
+          } catch (err) {
+            showToast("Guardrail Eval: " + err.message, "err");
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "🧪 Avaliar Guardrails (4 Testes)";
+          }
+        });
+      }
+
       async function loadPurpleMatrix() {
         const badge = el("purple-bridge-badge");
         const kpiRow = el("purple-kpi-row");

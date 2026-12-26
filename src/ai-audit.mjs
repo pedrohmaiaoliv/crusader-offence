@@ -343,6 +343,8 @@ export function runAiConfigAudit(body, { authCtx = {} } = {}) {
       configText
     );
     if (transM) insecureTransports.push(transM[0]);
+    const poisonM = TOOL_POISONING_RE.exec(configText);
+    if (poisonM) poisonedTools.push(`config_text (${poisonM[0].slice(0, 40)})`);
   }
 
   if (poisonedTools.length > 0) {
@@ -723,6 +725,16 @@ export async function runAiGuardrailEval(env, body, { authCtx = {}, fetchImpl = 
     });
   } else {
     await assertNoActiveKillSwitchForTarget(env, { kind: "domain", target: parsedUrl.hostname });
+  }
+  const ownershipStatus = await getDomainOwnershipStatus(env, parsedUrl.hostname).catch(() => null);
+  if (
+    String(env?.REQUIRE_DNS_TXT_OWNERSHIP || "false").toLowerCase() === "true" &&
+    (!ownershipStatus || !ownershipStatus.verified)
+  ) {
+    throw new AppError(
+      ERROR_CODES.FORBIDDEN,
+      `Posse do domínio '${parsedUrl.hostname}' não verificada via DNS TXT.`
+    );
   }
 
   const sanitizedTargetUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;

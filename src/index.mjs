@@ -145,10 +145,12 @@ export default {
             throw new AppError(ERROR_CODES.VALIDATION_ERROR, "TOTP_MFA_SECRET não configurado neste ambiente");
           }
           // Shared TOTP seed MUST use shared replay namespace so varying body.email can NEVER replay a 6-digit code!
+          const isProdEnv = String(env?.ENV_MODE || "production").toLowerCase() !== "local-demo";
           const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
             replayNamespace: "offence-totp:shared-v1",
             kv: env?.TI_KV,
             db: env?.OFFENCE_DB,
+            failClosed: isProdEnv,
           });
           if (!totpCheck.valid) {
             throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
@@ -188,10 +190,12 @@ export default {
         }
         const body = parseJsonStrict(await request.text());
         const totpCode = String(body?.totp_code || "").replace(/\s+/g, "");
+        const isProdEnvStep = String(env?.ENV_MODE || "production").toLowerCase() !== "local-demo";
         const totpCheck = await verifyTotpCode(env.TOTP_MFA_SECRET, totpCode, {
           replayNamespace: "offence-totp:shared-v1",
           kv: env?.TI_KV,
           db: env?.OFFENCE_DB,
+          failClosed: isProdEnvStep,
         });
         if (!totpCheck.valid) {
           throw new AppError(ERROR_CODES.UNAUTHENTICATED, `Código 2FA (TOTP) inválido (${totpCheck.reason})`);
@@ -544,13 +548,17 @@ export default {
       const retestMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/retest$/.exec(url.pathname);
       if (retestMatch && request.method === "POST") {
         const body = parseJsonStrict(await request.text());
+        const reqStatus = String(body?.status || "").trim().toLowerCase();
+        if (["mitigated", "open", "not_fixed"].includes(reqStatus)) {
+          requireStepUpIfConfigured("registrar reteste e sincronizar risco GRC");
+        }
         const updated = await recordFindingRetest(env, retestMatch[1], body, actor);
         const fKey = String(body?.finding_uid || body?.finding_id || "").trim();
         const updatedFinding = (updated?.findings || []).find(
           (f) => f.finding_uid === fKey || f.id === fKey
         );
         let grcSync = null;
-        if (updatedFinding && ["mitigated", "open"].includes(updatedFinding.retest_status)) {
+        if (updatedFinding && ["mitigated", "open", "not_fixed"].includes(updatedFinding.retest_status)) {
           grcSync = await pushRetestSyncToSoc(env, updated, updatedFinding, actor);
         }
         scheduleSummarySync();

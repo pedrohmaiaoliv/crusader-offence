@@ -159,6 +159,25 @@ test("Fechamento 9/10 Offence: B1 MFA forgery blocked, R1 Step-Up enforcement, P
   );
   assert.equal(crossReplay.status, 401, "Same TOTP code must not work across /login and /step-up");
 
+  const delBlocked = await worker.fetch(
+    new Request(`https://offence.example/api/v1/engagements/${engId}`, {
+      method: "DELETE",
+      headers: { Cookie: cookieMfa },
+    }),
+    env
+  );
+  assert.equal(delBlocked.status, 403, "DELETE while Kill Switch is active must be blocked");
+
+  const ksOff = await worker.fetch(
+    new Request(`https://offence.example/api/v1/engagements/${engId}/kill-switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookieMfa },
+      body: JSON.stringify({ active: false, reason: "Reativado com MFA" }),
+    }),
+    env
+  );
+  assert.equal(ksOff.status, 200);
+
   const delOk = await worker.fetch(
     new Request(`https://offence.example/api/v1/engagements/${engId}`, {
       method: "DELETE",

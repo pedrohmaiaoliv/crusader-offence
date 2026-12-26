@@ -466,7 +466,17 @@ export async function toggleEngagementKillSwitch(env, engagementId, body, authCt
   };
 }
 
-export async function deleteEngagement(env, engagementId) {
+export async function deleteEngagement(env, engagementId, authCtx = {}) {
+  const existing = await getEngagement(env, engagementId);
+  if (!existing) {
+    throw new AppError(ERROR_CODES.NOT_FOUND, `Engagement '${engagementId}' não encontrado`);
+  }
+  if (existing.kill_switch_active) {
+    throw new AppError(
+      ERROR_CODES.FORBIDDEN,
+      "KILL_SWITCH_ACTIVE: Desative o Kill Switch via Step-Up MFA antes de excluir este Engagement."
+    );
+  }
   if (hasOffenceDb(env)) {
     await ensureOffenceSchema(env.OFFENCE_DB);
     const del = await env.OFFENCE_DB
@@ -476,6 +486,11 @@ export async function deleteEngagement(env, engagementId) {
     if (Number(del?.meta?.changes ?? 0) === 0) {
       throw new AppError(ERROR_CODES.NOT_FOUND, `Engagement '${engagementId}' não encontrado`);
     }
+    await appendOffenceAudit(env, {
+      event_type: "engagement_deleted",
+      actor_id: authCtx?.email || authCtx?.subject_id || "red_team",
+      payload: { engagement_id: engagementId, name: existing.name },
+    });
     return { deleted: true, engagement_id: engagementId };
   }
   const list = await readStore(env);

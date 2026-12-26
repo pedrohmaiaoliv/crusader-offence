@@ -102,7 +102,7 @@ export async function generateTotpCode(base32Secret, { timestampMs = Date.now(),
 export async function verifyTotpCode(
   base32Secret,
   candidateCode,
-  { timestampMs = Date.now(), windowSteps = 1, periodSec = TOTP_STEP_SEC, replayNamespace = "offence", kv = null, db = null } = {}
+  { timestampMs = Date.now(), windowSteps = 1, periodSec = TOTP_STEP_SEC, replayNamespace = "offence", kv = null, db = null, failClosed = false } = {}
 ) {
   const secretBytes = base32Decode(base32Secret);
   if (!secretBytes) return { valid: false, reason: "totp_not_configured" };
@@ -151,12 +151,15 @@ export async function verifyTotpCode(
       if (!claimed) {
         return { valid: false, reason: "totp_replay_detected" };
       }
+      const MONO_STEP_BASE = 10_000_000_000;
       const d1LastFp = `totp:last_step:${replayNamespace}`;
       const lastRow = await db
         .prepare("SELECT expires_at FROM offence_replay_nonces WHERE fp = ?")
         .bind(d1LastFp)
         .first();
-      if (lastRow && Number.isFinite(Number(lastRow.expires_at)) && matchedStep <= Number(lastRow.expires_at)) {
+      const prevRaw = lastRow ? Number(lastRow.expires_at) : NaN;
+      const prevStep = Number.isFinite(prevRaw) ? (prevRaw >= MONO_STEP_BASE ? prevRaw - MONO_STEP_BASE : prevRaw) : -1;
+      if (prevStep >= 0 && matchedStep <= prevStep) {
         return { valid: false, reason: "totp_replay_detected" };
       }
       await db
@@ -164,13 +167,14 @@ export async function verifyTotpCode(
           `INSERT INTO offence_replay_nonces (fp, expires_at) VALUES (?, ?)
            ON CONFLICT(fp) DO UPDATE SET expires_at = MAX(offence_replay_nonces.expires_at, excluded.expires_at)`
         )
-        .bind(d1LastFp, matchedStep)
+        .bind(d1LastFp, MONO_STEP_BASE + matchedStep)
         .run();
       replayPersistedInD1 = true;
     } catch {
-      // fall through to KV / isolate memory
+      // fall through to KV / failClosed check
     }
   }
+  let replayPersistedInKv = false;
   if (!replayPersistedInD1 && kv && typeof kv.get === "function" && typeof kv.put === "function") {
     try {
       const kvKey = `totp:used:${replayKey}`;
@@ -184,9 +188,13 @@ export async function verifyTotpCode(
         kv.put(kvKey, "1", { expirationTtl: ttlSec }),
         kv.put(kvLastKey, String(matchedStep), { expirationTtl: ttlSec }),
       ]);
+      replayPersistedInKv = true;
     } catch {
-      // keep memory replay protection active
+      // handled by failClosed check below
     }
+  }
+  if (failClosed && (db || kv) && !replayPersistedInD1 && !replayPersistedInKv) {
+    return { valid: false, reason: "totp_replay_store_unavailable" };
   }
   usedStepsMemory.set(replayKey, nowMs + ttlSec * 1000);
   lastAcceptedStepMemory.set(lastStepKey, matchedStep);

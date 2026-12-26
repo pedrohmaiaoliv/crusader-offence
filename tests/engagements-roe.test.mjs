@@ -189,7 +189,26 @@ test("Engagements RoE: strict CIDR/domain scope enforcement, time window, and in
   );
   assert.equal(blockedExp.status, 403);
 
-  // 8. Delete engagement cleanly
+  // 8. DELETE while Kill Switch is active MUST be blocked (403); deactivate Kill Switch first, then delete (200)
+  const delBlocked = await worker.fetch(
+    new Request(`https://offence.example/api/v1/engagements/${engagement.engagement_id}`, {
+      method: "DELETE",
+      headers: opHeaders,
+    }),
+    env
+  );
+  assert.equal(delBlocked.status, 403);
+
+  const ksOff = await worker.fetch(
+    new Request(`https://offence.example/api/v1/engagements/${engagement.engagement_id}/kill-switch`, {
+      method: "POST",
+      headers: opHeaders,
+      body: JSON.stringify({ active: false, reason: "Fim do teste" }),
+    }),
+    env
+  );
+  assert.equal(ksOff.status, 200);
+
   const delRes = await worker.fetch(
     new Request(`https://offence.example/api/v1/engagements/${engagement.engagement_id}`, {
       method: "DELETE",
