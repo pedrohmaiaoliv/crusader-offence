@@ -8,7 +8,7 @@ import {
   verifyAgentImportToken,
   verifyProbeRequest,
 } from "./auth.mjs";
-import { runAiConfigAudit, runAiEndpointAudit } from "./ai-audit.mjs";
+import { runAiConfigAudit, runAiEndpointAudit, runAiGuardrailEval } from "./ai-audit.mjs";
 import {
   assertEngagementAllowsTarget,
   assertNoActiveKillSwitchForTarget,
@@ -41,7 +41,7 @@ import {
   saveScanHistory,
   updateReportTlp,
 } from "./pentest.mjs";
-import { buildPurpleMatrixResponse, promoteFindingToSocGrc, pushOffenceSummaryToSoc } from "./purple-bridge.mjs";
+import { buildPurpleMatrixResponse, promoteFindingToSocGrc, pushOffenceSummaryToSoc, pushRetestSyncToSoc } from "./purple-bridge.mjs";
 import { runExternalRecon, runJwtAudit } from "./recon.mjs";
 import { verifyTotpCode } from "./totp.mjs";
 
@@ -484,6 +484,15 @@ export default {
         return jsonRes(report);
       }
 
+      if (url.pathname === "/api/v1/ai-audit/redteam" && request.method === "POST") {
+        requireStepUpIfConfigured("executar avaliação de guardrails de IA");
+        const body = parseJsonStrict(await request.text());
+        const report = await runAiGuardrailEval(env, body, { authCtx: actor });
+        await saveScanHistory(env, report);
+        scheduleSummarySync();
+        return jsonRes(report);
+      }
+
       if (url.pathname === "/api/v1/internal/agent" && request.method === "GET") {
         const os = url.searchParams.get("os") || "linux";
         const target = url.searchParams.get("target") || "192.168.15.0/24";
@@ -536,8 +545,16 @@ export default {
       if (retestMatch && request.method === "POST") {
         const body = parseJsonStrict(await request.text());
         const updated = await recordFindingRetest(env, retestMatch[1], body, actor);
+        const fKey = String(body?.finding_uid || body?.finding_id || "").trim();
+        const updatedFinding = (updated?.findings || []).find(
+          (f) => f.finding_uid === fKey || f.id === fKey
+        );
+        let grcSync = null;
+        if (updatedFinding && ["mitigated", "open"].includes(updatedFinding.retest_status)) {
+          grcSync = await pushRetestSyncToSoc(env, updated, updatedFinding, actor);
+        }
         scheduleSummarySync();
-        return jsonRes({ ok: true, report: updated });
+        return jsonRes({ ok: true, report: updated, grc_sync: grcSync });
       }
 
       const tlpMatch = /^\/api\/v1\/history\/([a-zA-Z0-9_-]+)\/tlp$/.exec(url.pathname);

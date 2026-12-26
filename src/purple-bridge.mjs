@@ -302,3 +302,39 @@ export async function promoteFindingToSocGrc(env, body, actor) {
   });
   return { status: socRes.status, body: { bridged_via: "SOC_SVC", ...socJson } };
 }
+
+export async function pushRetestSyncToSoc(env, report, finding, actor) {
+  if (!finding || !env?.SOC_SVC || typeof env.SOC_SVC.fetch !== "function") {
+    return { synced: false, reason: "soc_svc_unavailable" };
+  }
+  if (!env?.INTERNAL_BRIDGE_SECRET || env.INTERNAL_BRIDGE_SECRET.length < 16) {
+    return { synced: false, reason: "bridge_secret_missing" };
+  }
+  const payloadText = JSON.stringify({
+    finding_id: finding.finding_uid || finding.id || null,
+    title: finding.title || finding.id || "Achado de Segurança",
+    cve_id: finding.cve_id || null,
+    retest_status: finding.retest_status || "open",
+    evidence: finding.retest_evidence || "",
+    scan_id: report?.scan_id || null,
+  });
+  try {
+    const fwdHeaders = await signPurpleBridgeHeaders(
+      actor || { subject_id: "offence-retest", role: "grc_officer" },
+      payloadText,
+      env.INTERNAL_BRIDGE_SECRET,
+      { method: "POST", pathname: "/api/v2/pentest/retest-sync" }
+    );
+    const res = await env.SOC_SVC.fetch(
+      new Request("https://crusader-soc.crusader-ciber.workers.dev/api/v2/pentest/retest-sync", {
+        method: "POST",
+        headers: fwdHeaders,
+        body: payloadText,
+      })
+    );
+    const data = await res.json().catch(() => ({}));
+    return { synced: res.ok, http_status: res.status, ...data };
+  } catch {
+    return { synced: false, reason: "bridge_fetch_error" };
+  }
+}
