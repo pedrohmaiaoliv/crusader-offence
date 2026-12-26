@@ -486,3 +486,43 @@ footer.status-line { font-size: 12px; color: var(--muted); padding: 7px 20px; ba
 .csp-off-45 { margin-bottom:4px; }
 .csp-off-46 { font-size:12.5px;margin:0; }
 .csp-off-47 { justify-content:flex-end;margin-top:4px; }
+
+
+/* Guided Spotlight Audio Tour (CSP style-src 'self' compliant) */
+.crusader-tour-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(12, 5, 16, 0.62);
+  z-index: 9990;
+  display: none;
+}
+.crusader-tour-backdrop.is-open { display: block; }
+.crusader-tour-highlight {
+  position: relative !important;
+  z-index: 9995 !important;
+  box-shadow: 0 0 0 3px #fb7185, 0 0 28px rgba(244, 63, 94, 0.75) !important;
+  border-radius: 10px;
+  transition: box-shadow 0.25s ease;
+}
+.crusader-tour-card {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: min(440px, calc(100vw - 32px));
+  background: #14091a;
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.68);
+  z-index: 9999;
+  display: none;
+  color: #f8fafc;
+}
+.crusader-tour-card.is-open { display: block; }
+.crusader-tour-card .tour-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.crusader-tour-card .tour-badge { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #fda4af; }
+.crusader-tour-card .tour-counter { font-size: 12px; color: #cbd5e1; font-family: monospace; }
+.crusader-tour-card .tour-title { margin: 0 0 8px; font-size: 15px; color: #fff1f2; }
+.crusader-tour-card .tour-text { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: #e2e8f0; }
+.crusader-tour-card .tour-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.crusader-tour-card .tour-nav { display: flex; gap: 6px; align-items: center; }
