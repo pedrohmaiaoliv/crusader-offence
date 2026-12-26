@@ -416,7 +416,7 @@ export default {
       const engDelM = /^\/api\/v1\/engagements\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
       if (engDelM && request.method === "DELETE") {
         requireStepUpIfConfigured("excluir Engagement RoE");
-        return jsonRes(await deleteEngagement(env, engDelM[1]));
+        return jsonRes(await deleteEngagement(env, engDelM[1], actor));
       }
 
       if (url.pathname === "/api/v1/targets/ownership-challenge" && request.method === "GET") {

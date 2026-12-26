@@ -1,4 +1,4 @@
-import { ensureOffenceSchema, hasOffenceDb } from "./db.mjs";
+import { appendOffenceAudit, ensureOffenceSchema, hasOffenceDb } from "./db.mjs";
 import { AppError, ERROR_CODES, randomId } from "./lib.mjs";
 
 const ENGAGEMENTS_KEY = "offence:engagements:v1";
