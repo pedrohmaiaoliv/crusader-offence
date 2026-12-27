@@ -1,5 +1,5 @@
 import { appendOffenceAudit } from "./db.mjs";
-import { listEngagements } from "./engagements.mjs";
+import { assertNoActiveKillSwitchForTarget, listEngagements } from "./engagements.mjs";
 import { randomId } from "./lib.mjs";
 import { runExternalRecon } from "./recon.mjs";
 
@@ -85,15 +85,23 @@ export async function getAsmStatus(env) {
 
 export async function runContinuousAsm(
   env,
-  { actor = "cron-weekly-asm", maxDomains = 5, domainOverride = "", promoteToSocFn = null } = {}
+  { actor = { subject_id: "cron-weekly-asm", role: "red_team" }, maxDomains = 5, domainOverride = "", promoteToSocFn = null } = {}
 ) {
+  const actorObj =
+    typeof actor === "string"
+      ? { subject_id: actor, email: `${actor}@crusader-offence.local`, role: "red_team" }
+      : actor || { subject_id: "cron-weekly-asm", role: "red_team" };
+  const actorId = actorObj.subject_id || "cron-weekly-asm";
+
   let targets = await collectActiveAsmDomains(env);
   if (domainOverride) {
     const clean = String(domainOverride)
       .trim()
       .toLowerCase()
       .replace(/^https?:\/\//, "")
-      .replace(/\/.*$/, "");
+      .replace(/\/.*$/, "")
+      .replace(/:\d+$/, "")
+      .replace(/^\*\./, "");
     if (clean && clean.includes(".")) {
       targets = [{ domain: clean, engagement_id: "on-demand", engagement_name: "Execução Sob Demanda" }];
     }
@@ -107,10 +115,12 @@ export async function runContinuousAsm(
 
   for (const item of selected) {
     try {
+      // P0-1 Fix: Enforce cross-engagement Kill Switch before EVERY ASM scan (cron or on-demand)
+      await assertNoActiveKillSwitchForTarget(env, { kind: "domain", target: item.domain });
       const report = await runExternalRecon(
         env,
         { domain: item.domain, authorized_scope: true, probe_graphql: false },
-        { authCtx: { subject_id: actor, role: "red_team" } }
+        { authCtx: actorObj }
       );
       const baselineKey = `${ASM_BASELINE_PREFIX}${item.domain}`;
       const prev = env?.TI_KV ? await env.TI_KV.get(baselineKey, "json").catch(() => null) : null;
@@ -132,21 +142,18 @@ export async function runContinuousAsm(
       if (diff.has_regression) {
         regressionsCount += 1;
         if (typeof promoteToSocFn === "function") {
-          await promoteToSocFn(
+          const socRes = await promoteToSocFn(
             env,
             {
               target: item.domain,
               title: `[ASM Contínuo] Regressão em ${item.domain}: +${diff.new_subdomains.length} subdomínio(s), +${diff.new_high_critical.length} achado(s) High/Crit`,
               severity: diff.new_high_critical.some((f) => f.severity === "critical") ? "critical" : "high",
-              category: "ASM Continuous Diff",
+              category: "cyber",
               evidence: JSON.stringify(diff).slice(0, 600),
             },
-            actor
-          )
-            .then(() => {
-              socAlerted = true;
-            })
-            .catch(() => {});
+            actorObj
+          ).catch(() => null);
+          socAlerted = Boolean(socRes && socRes.status >= 200 && socRes.status < 300);
         }
       }
 
@@ -171,7 +178,7 @@ export async function runContinuousAsm(
 
   const summary = {
     run_id: runId,
-    executed_by: actor,
+    executed_by: actorId,
     executed_at: executedAt,
     domains_scanned: domainResults.length,
     regressions_detected: regressionsCount,
@@ -185,10 +192,14 @@ export async function runContinuousAsm(
   }
 
   await appendOffenceAudit(env, {
-    actor,
-    action: "asm.continuous.run",
-    target: selected.map((s) => s.domain).join(",") || "none",
-    details: { run_id: runId, domains_scanned: domainResults.length, regressions_detected: regressionsCount },
+    event_type: "asm_continuous_run",
+    actor_id: actorId,
+    payload: {
+      run_id: runId,
+      targets: selected.map((s) => s.domain),
+      domains_scanned: domainResults.length,
+      regressions_detected: regressionsCount,
+    },
   }).catch(() => {});
 
   return summary;

@@ -594,3 +594,14 @@ footer.status-line { font-size: 12px; color: var(--muted); padding: 7px 20px; ba
   -webkit-text-fill-color: #0f172a !important;
   color: #0f172a !important;
 }
+
+.asm-status-box { white-space: pre-wrap; display: block; margin-top: 10px; }
+:root[data-theme="light"] .nav-item:hover {
+  background: #f1f5f9 !important;
+  color: #09090b !important;
+}
+:root[data-theme="light"] .sev-critical { color: #b91c1c !important; background: #fee2e2 !important; }
+:root[data-theme="light"] .sev-high { color: #c2410c !important; background: #ffedd5 !important; }
+:root[data-theme="light"] .sev-medium { color: #a16207 !important; background: #fef9c3 !important; }
+:root[data-theme="light"] .sev-low { color: #15803d !important; background: #dcfce7 !important; }
+:root[data-theme="light"] .sev-info { color: #0369a1 !important; background: #e0f2fe !important; }

@@ -616,8 +616,14 @@ export default {
 
       if (url.pathname === "/api/v1/asm/run" && request.method === "POST") {
         const body = parseJsonStrict(await request.text());
+        if (body?.domain) {
+          await assertNoActiveKillSwitchForTarget(env, { kind: "domain", target: String(body.domain) });
+          if (body?.engagement_id) {
+            await assertEngagementAllowsTarget(env, body.engagement_id, { kind: "domain", target: String(body.domain) });
+          }
+        }
         const summary = await runContinuousAsm(env, {
-          actor: actor.subject_id || "red_team",
+          actor,
           domainOverride: body?.domain || "",
           promoteToSocFn: promoteFindingToSocGrc,
         });
