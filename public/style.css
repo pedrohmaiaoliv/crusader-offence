@@ -554,3 +554,43 @@ footer.status-line { font-size: 12px; color: var(--muted); padding: 7px 20px; ba
 .crusader-tour-card .tour-text { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: #e2e8f0; }
 .crusader-tour-card .tour-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .crusader-tour-card .tour-nav { display: flex; gap: 6px; align-items: center; }
+
+
+/* Degrau 4 — Light Mode Full Contrast Polish */
+:root[data-theme="light"] .panel,
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .row-item,
+:root[data-theme="light"] .crusader-tour-card,
+:root[data-theme="light"] .net-table-wrap,
+:root[data-theme="light"] pre.box {
+  background: #ffffff !important;
+  color: #09090b !important;
+  border-color: #e4e4e7 !important;
+}
+:root[data-theme="light"] .net-table th {
+  background: #f8fafc !important;
+  color: #3f3f46 !important;
+}
+:root[data-theme="light"] .crusader-tour-card .tour-title { color: #09090b !important; }
+:root[data-theme="light"] .crusader-tour-card .tour-text,
+:root[data-theme="light"] .crusader-tour-card .tour-counter { color: #52525b !important; }
+:root[data-theme="light"] footer.status-line {
+  background: #ffffff !important;
+  color: #3f3f46 !important;
+  border-top-color: #e4e4e7 !important;
+}
+:root[data-theme="light"] button.ghost {
+  background: #f8fafc !important;
+  color: #09090b !important;
+  border-color: #cbd5e1 !important;
+}
+:root[data-theme="light"] .nav-item.active {
+  background: #fff1f2 !important;
+  color: #be123c !important;
+  border-color: #fda4af !important;
+}
+:root[data-theme="light"] .brand-text h1 {
+  background: none !important;
+  -webkit-text-fill-color: #0f172a !important;
+  color: #0f172a !important;
+}
