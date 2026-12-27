@@ -108,8 +108,9 @@ export async function runContinuousAsm(
   for (const item of selected) {
     try {
       const report = await runExternalRecon(
-        { domain: item.domain, authorized: true, probe_graphql: false },
-        { env, authCtx: { subject_id: actor, role: "red_team" } }
+        env,
+        { domain: item.domain, authorized_scope: true, probe_graphql: false },
+        { authCtx: { subject_id: actor, role: "red_team" } }
       );
       const baselineKey = `${ASM_BASELINE_PREFIX}${item.domain}`;
       const prev = env?.TI_KV ? await env.TI_KV.get(baselineKey, "json").catch(() => null) : null;
