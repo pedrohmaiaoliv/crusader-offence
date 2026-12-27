@@ -27,13 +27,14 @@
       </div>
 
       <div class="btn-row">
+        <button id="btn-theme-toggle" class="ghost" type="button" title="Alternar modo claro / escuro">☀️ Claro</button>
         <button id="btn-guided-tour" class="ghost" type="button" title="Iniciar tour guiado em áudio com destaque visual">🎧 Tour Guiado</button>
         <div class="menu-wrap">
           <button id="btn-suite-switcher" class="ghost" type="button" title="Alternar entre aplicações da Suíte Crusader">⊞ Suíte ▾</button>
           <div id="suite-menu" class="dropdown-menu" role="menu">
             <div class="dropdown-head">
               <div class="csp-off-01">Suíte Crusader</div>
-              <div class="muted csp-off-02">Blue Team · Red Team · OSINT</div>
+              <div class="muted csp-off-02">Blue · Red · AI/MCP · OSINT</div>
             </div>
             <a class="dropdown-item" href="https://crusader-soc.crusader-ciber.workers.dev/">
               <span><span class="app-dot csp-off-03"></span><strong>Crusader SOC</strong><div class="muted csp-off-04">Blue Team · SIEM · SOAR · GRC</div></span>
@@ -42,6 +43,10 @@
             <a class="dropdown-item current" href="https://crusader-offence.crusader-ciber.workers.dev/">
               <span><span class="app-dot csp-off-05"></span><strong>Crusader Offence</strong><div class="muted csp-off-04">Red Team · Pentest Híbrido</div></span>
               <span class="badge sev-critical">Ativo</span>
+            </a>
+            <a class="dropdown-item" href="https://crusader-connor.crusader-ciber.workers.dev/">
+              <span><span class="app-dot csp-off-06"></span><strong>Crusader Connor</strong><div class="muted csp-off-04">AI &amp; MCP Firewall · Continuous Red Team</div></span>
+              <span class="muted">↗</span>
             </a>
             <a class="dropdown-item" href="https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev/" target="_blank" rel="noopener noreferrer">
               <span><span class="app-dot csp-off-06"></span><strong>Kingdom of Cyber</strong><div class="muted csp-off-04">Mapa Global OSINT &amp; Notícias</div></span>
@@ -463,6 +468,7 @@
     <span class="mono">CRUSADER SUITE · RED TEAM</span>
   </footer>
 
+  <script src="/theme-toggle.js"></script>
   <script src="/report.js"></script>
   <script src="/offence-app.js"></script>
   <script src="/guided-tour.js"></script>
