@@ -1,50 +1,55 @@
 /**
- * Windows Auto-Start Installer for Crusader Red Probe (Scheduled Task on User Logon).
+ * Windows Auto-Start Installer for Crusader Red Probe (User Startup Folder — no Admin required).
  * Usage:
  *   npm run probe:install    -> registers silent background startup on Windows logon
- *   npm run probe:uninstall  -> removes auto-start task
+ *   npm run probe:uninstall  -> removes auto-start launcher
  */
-import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const TASK_NAME = "CrusaderRedProbe";
 const action = (process.argv[2] || "status").toLowerCase();
 
 if (process.platform !== "win32") {
-  console.log("Este instalador automático é para Windows (schtasks). No Linux/macOS, use systemd ou pm2 com: node scripts/red-probe.mjs");
+  console.log("Este instalador automático é para Windows. No Linux/macOS, use systemd ou pm2 com: node scripts/red-probe.mjs");
   process.exit(0);
 }
+
+const appData = process.env.APPDATA || "";
+if (!appData) {
+  console.error("Variável APPDATA não encontrada.");
+  process.exit(1);
+}
+
+const startupDir = join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+const launcherPath = join(startupDir, "CrusaderRedProbe.vbs");
 
 if (action === "install") {
   const probeScript = join(ROOT, "scripts", "red-probe.mjs");
   const nodeExe = process.execPath;
-  const trCmd = `"${nodeExe}" "${probeScript}"`;
-  const res = spawnSync(
-    "schtasks",
-    ["/Create", "/TN", TASK_NAME, "/TR", trCmd, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
-    { encoding: "utf8" }
-  );
-  if (res.status !== 0) {
-    console.error("Falha ao registrar tarefa:", res.stderr || res.stdout);
-    process.exit(res.status || 1);
-  }
-  console.log(`✓ Tarefa '${TASK_NAME}' instalada! O Crusader Red Probe iniciará automaticamente no login do Windows.`);
-  console.log(`  Para iniciar imediatamente agora: schtasks /Run /TN ${TASK_NAME}`);
-  console.log(`  Para remover depois: npm run probe:uninstall`);
+  mkdirSync(startupDir, { recursive: true });
+  const vbs = [
+    'Set WshShell = CreateObject("WScript.Shell")',
+    `WshShell.CurrentDirectory = "${ROOT.replaceAll('"', '""')}"`,
+    `WshShell.Run """${nodeExe.replaceAll('"', '""')}"" ""${probeScript.replaceAll('"', '""')}""", 0, False`,
+  ].join("\r\n") + "\r\n";
+  writeFileSync(launcherPath, vbs, "utf8");
+  console.log(`✓ Auto-start instalado com sucesso (sem precisar de Admin):`);
+  console.log(`  ${launcherPath}`);
+  console.log("  O Crusader Red Probe iniciará automaticamente em segundo plano toda vez que o Windows ligar.");
+  console.log("  Para remover depois: npm run probe:uninstall");
 } else if (action === "uninstall") {
-  const res = spawnSync("schtasks", ["/Delete", "/TN", TASK_NAME, "/F"], { encoding: "utf8" });
-  if (res.status !== 0) {
-    console.error("Não foi possível remover (talvez não esteja instalada):", res.stderr || res.stdout);
-    process.exit(res.status || 1);
-  }
-  console.log(`✓ Tarefa '${TASK_NAME}' removida do Windows.`);
-} else {
-  const res = spawnSync("schtasks", ["/Query", "/TN", TASK_NAME], { encoding: "utf8" });
-  if (res.status === 0) {
-    console.log(`✓ Tarefa '${TASK_NAME}' está instalada:\n${res.stdout}`);
+  if (existsSync(launcherPath)) {
+    rmSync(launcherPath, { force: true });
+    console.log("✓ Auto-start do Crusader Red Probe removido do Windows.");
   } else {
-    console.log(`Tarefa '${TASK_NAME}' não instalada. Use 'npm run probe:install' para ativar inicialização automática.`);
+    console.log("Auto-start não estava instalado.");
+  }
+} else {
+  if (existsSync(launcherPath)) {
+    console.log(`✓ Auto-start ativo: ${launcherPath}`);
+  } else {
+    console.log("Auto-start não instalado. Use 'npm run probe:install' para ativar.");
   }
 }

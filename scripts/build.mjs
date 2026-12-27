@@ -51,6 +51,7 @@ const workerConfig = {
   name: "crusader-offence",
   compatibilityDate: "2026-12-08",
   compatibilityFlags: ["nodejs_compat"],
+  triggers: [{ type: "scheduled", schedule: "0 7 * * 1" }],
   assets: {
     htmlHandling: "auto-trailing-slash",
     notFoundHandling: "single-page-application",

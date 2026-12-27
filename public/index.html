@@ -178,6 +178,21 @@
           </div>
           <div id="recon-surface-box" class="card muted mono csp-off-17"></div>
         </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>🛰️ ASM Contínuo (Cron Semanal + Diff → Crusader SOC)</h2>
+            <span class="badge sev-low">Segundas 07:00 UTC · Automático</span>
+          </div>
+          <p class="muted">
+            Re-escaneia automaticamente os domínios autorizados nos <strong>Escopos (RoE)</strong> ativos (respeitando Kill Switch), compara com o baseline anterior e alerta o <strong>Crusader SOC</strong> se surgir subdomínio ou vulnerabilidade High/Critical nova.
+          </p>
+          <div class="btn-row">
+            <button id="btn-run-asm-continuous" class="primary" type="button">▶ Rodar ASM Diff Agora</button>
+            <button id="btn-refresh-asm-status" class="ghost" type="button">↻ Atualizar Histórico ASM</button>
+          </div>
+          <div id="asm-status-box" class="card muted mono csp-off-17">Carregando status do ASM Contínuo...</div>
+        </section>
       </div>
 
       <!-- ==================== 2. REDE INTERNA & PORTAS (SCAN /24 LOCAL + CLOUD RED PROBE + NMAP) ==================== -->

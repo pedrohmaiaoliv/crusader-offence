@@ -946,6 +946,49 @@
       });
       el("btn-refresh-history").addEventListener("click", loadHistory);
 
+      // ASM Contínuo (Cron Semanal + Diff -> SOC)
+      async function loadAsmStatus() {
+        const box = el("asm-status-box");
+        if (!box) return;
+        try {
+          const data = await api("/api/v1/asm/status");
+          const doms = (data.active_monitored_domains || []).map((d) => d.domain);
+          const hist = data.history || [];
+          const last = hist[0];
+          const lines = [
+            `Agendamento: ${data.schedule || "0 7 * * 1"}`,
+            `Domínios monitorados (RoE ativos): ${doms.length ? doms.join(", ") : "Nenhum domínio em Engagement ativo ainda — cadastre na aba 0. Escopos (RoE) ou preencha o campo de domínio acima."}`,
+            last
+              ? `Última execução: ${last.executed_at.replace("T", " ").slice(0, 19)} UTC · ${last.domains_scanned} domínio(s) · ${last.regressions_detected} regressão(ões)`
+              : "Última execução: Nenhuma execução registrada ainda.",
+          ];
+          box.textContent = lines.join("\n");
+        } catch (err) {
+          box.textContent = `Erro ao consultar ASM Contínuo: ${err.message}`;
+        }
+      }
+      if (el("btn-refresh-asm-status")) el("btn-refresh-asm-status").addEventListener("click", loadAsmStatus);
+      if (el("btn-run-asm-continuous")) {
+        el("btn-run-asm-continuous").addEventListener("click", async () => {
+          const box = el("asm-status-box");
+          const dom = (el("recon-domain")?.value || "").trim();
+          if (box) box.textContent = "Executando ASM Contínuo + Diff...";
+          try {
+            const res = await api("/api/v1/asm/run", {
+              method: "POST",
+              body: JSON.stringify({ domain: dom }),
+            });
+            const s = res.summary || {};
+            if (box) box.textContent = JSON.stringify(s, null, 2);
+            showToast(`ASM Contínuo concluído: ${s.domains_scanned || 0} domínio(s), ${s.regressions_detected || 0} regressão(ões).`, "ok");
+          } catch (err) {
+            if (box) box.textContent = `Erro: ${err.message}`;
+            showToast(err.message, "err");
+          }
+        });
+      }
+      loadAsmStatus();
+
       // 0. Engagements & Escopos Autorizados (RoE + Kill Switch)
       function populateEngagementSelects(list) {
         for (const selId of ["internal-engagement-select", "dast-engagement-select", "aiend-engagement-select"]) {

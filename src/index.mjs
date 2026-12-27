@@ -9,6 +9,7 @@ import {
   verifyProbeRequest,
 } from "./auth.mjs";
 import { runAiConfigAudit, runAiEndpointAudit, runAiGuardrailEval } from "./ai-audit.mjs";
+import { getAsmStatus, runContinuousAsm } from "./asm-continuous.mjs";
 import {
   assertEngagementAllowsTarget,
   assertNoActiveKillSwitchForTarget,
@@ -609,6 +610,20 @@ export default {
         return jsonRes(await buildPurpleMatrixResponse(env, actor));
       }
 
+      if (url.pathname === "/api/v1/asm/status" && request.method === "GET") {
+        return jsonRes(await getAsmStatus(env));
+      }
+
+      if (url.pathname === "/api/v1/asm/run" && request.method === "POST") {
+        const body = parseJsonStrict(await request.text());
+        const summary = await runContinuousAsm(env, {
+          actor: actor.subject_id || "red_team",
+          domainOverride: body?.domain || "",
+          promoteToSocFn: promoteFindingToSocGrc,
+        });
+        return jsonRes({ ok: true, summary });
+      }
+
       if (url.pathname === "/api/v1/promote-grc" && request.method === "POST") {
         requireStepUpIfConfigured("promover risco ofensivo para o GRC do SOC");
         const body = parseJsonStrict(await request.text());
@@ -634,5 +649,14 @@ export default {
       );
       return jsonRes({ error: { code: "INTERNAL_ERROR", message: "Erro interno inesperado", trace_id: traceId } }, 500);
     }
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      runContinuousAsm(env, {
+        actor: "cron-weekly-asm",
+        promoteToSocFn: promoteFindingToSocGrc,
+      }).catch(() => {})
+    );
   },
 };
