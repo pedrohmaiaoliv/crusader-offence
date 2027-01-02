@@ -44,10 +44,16 @@
               <span><span class="app-dot csp-off-05"></span><strong>Crusader Offence</strong><div class="muted csp-off-04">Red Team · Pentest Híbrido</div></span>
               <span class="badge sev-critical">Ativo</span>
             </a>
-            <a class="dropdown-item" href="https://crusader-connor.crusader-ciber.workers.dev/">
-              <span><span class="app-dot csp-off-06"></span><strong>Crusader Connor</strong><div class="muted csp-off-04">AI &amp; MCP Firewall · Continuous Red Team</div></span>
-              <span class="muted">↗</span>
-            </a>
+            <div class="suite-group">
+              <a class="dropdown-item" href="https://crusader-connor.crusader-ciber.workers.dev/">
+                <span><span class="app-dot dot-connor"></span><strong>Crusader Connor</strong><div class="muted csp-off-04">AI &amp; MCP Firewall · Continuous Red Team</div></span>
+                <span class="muted">↗</span>
+              </a>
+              <a class="dropdown-item suite-subitem" href="https://crusader-connor.crusader-ciber.workers.dev/grc/">
+                <span><span class="suite-branch" aria-hidden="true">└</span><span class="app-dot dot-connor"></span><strong>Risk &amp; Kontrol</strong><div class="muted csp-off-04">AI GRC · ISO 42001 · EU AI Act · LGPD</div></span>
+                <span class="muted">↗</span>
+              </a>
+            </div>
             <a class="dropdown-item" href="https://crusader-kingdom-of-ciber.crusader-ciber.workers.dev/" target="_blank" rel="noopener noreferrer">
               <span><span class="app-dot csp-off-06"></span><strong>Kingdom of Cyber</strong><div class="muted csp-off-04">Mapa Global OSINT &amp; Notícias</div></span>
               <span class="muted">↗</span>
@@ -127,8 +133,8 @@
         <div class="grid-2">
           <section class="panel">
             <div class="panel-head">
-              <h2>Novo Engagement / Escopo Autorizado (RoE)</h2>
-              <span class="badge sev-critical">Janela · CIDRs · Kill Switch</span>
+              <h2>Novo Engagement / Escopo Autorizado (RoE) <span class="help-tip" tabindex="0" data-tip="RoE (Rules of Engagement / Regras de Engajamento): contrato técnico que define quais domínios, IPs (CIDRs) e horários têm permissão formal para testes de invasão.">?</span></h2>
+              <span class="badge sev-critical">Janela · CIDRs · Kill Switch <span class="help-tip help-tip-right" tabindex="0" data-tip="Kill Switch: botão de parada imediata que corta instantaneamente qualquer teste ou varredura em andamento caso o cliente peça pausa.">?</span></span>
             </div>
             <p class="muted csp-off-13">
               Cadastre o ambiente autorizado antes de rodar o Red Probe ou DAST. Fora do CIDR/domínio aprovado, fora da janela ou com o Kill Switch ligado, qualquer execução é bloqueada automaticamente.
@@ -164,8 +170,8 @@
       <div id="pane-recon" class="view-pane active">
         <section class="panel">
           <div class="panel-head">
-            <h2>1. Reconhecimento Externo &amp; Superfície de Ataque (ASM · DNS · Subdomínios)</h2>
-            <span class="badge sev-critical">crt.sh · DoH · Takeover · GraphQL</span>
+            <h2>1. Reconhecimento Externo &amp; Superfície de Ataque (ASM · DNS · Subdomínios) <span class="help-tip" tabindex="0" data-tip="ASM (Attack Surface Management): mapeamento contínuo de tudo que a empresa expõe na internet (domínios, subdomínios, portas e APIs) antes de um atacante encontrar.">?</span></h2>
+            <span class="badge sev-critical">crt.sh · DoH · Takeover · GraphQL <span class="help-tip help-tip-right" tabindex="0" data-tip="crt.sh busca subdomínios em certificados SSL públicos; DoH consulta DNS criptografado; Takeover verifica subdomínios abandonados; GraphQL checa se a API expõe o mapa interno dela.">?</span></span>
           </div>
           <div class="btn-row">
             <input id="recon-domain" class="input csp-off-10" type="text" placeholder="Digite o domínio autorizado (ex: crusader-soc.crusader-ciber.workers.dev ou suaempresa.com.br)" />
@@ -174,7 +180,7 @@
           <div class="chip-row">
             <label class="field-inline"><input id="recon-roe" type="checkbox" checked /> Escopo Autorizado (RoE)</label>
             <label class="field-inline"><input id="recon-subs" type="checkbox" checked /> Descobrir Subdomínios (crt.sh)</label>
-            <label class="field-inline"><input id="recon-graphql" type="checkbox" /> Testar GraphQL Introspection (/graphql)</label>
+            <label class="field-inline"><input id="recon-graphql" type="checkbox" /> Testar GraphQL Introspection (/graphql) <span class="help-tip" tabindex="0" data-tip="Introspection é um recurso do GraphQL que, se deixado aberto em produção, entrega para qualquer pessoa o catálogo completo de consultas e dados internos da API.">?</span></label>
           </div>
           <div id="recon-surface-box" class="card muted mono csp-off-17"></div>
         </section>
@@ -199,7 +205,7 @@
       <div id="pane-internal" class="view-pane">
         <section class="panel">
           <div class="panel-head">
-            <h2>Varredura de Rede Interna Inteira (/24 · 254 IPs · Portas TCP + Verificação de Protocolo)</h2>
+            <h2>Varredura de Rede Interna Inteira (/24 · 254 IPs · Portas TCP + Verificação de Protocolo) <span class="help-tip" tabindex="0" data-tip="Uma rede /24 representa um bloco local de até 254 endereços IP (ex: 192.168.15.1 a .254). A varredura checa portas abertas e confirma com segurança qual serviço responde.">?</span></h2>
             <span id="local-scanner-badge" class="badge sev-medium">Verificando modo...</span>
           </div>
           <div class="btn-row">
@@ -238,7 +244,7 @@
           <section class="panel">
             <div class="panel-head">
               <h2>Conectar Red Probe Permanente ou Agente Avulso</h2>
-              <span class="badge sev-info">Conexão Segura de Saída · HMAC-SHA256</span>
+              <span class="badge sev-info">Conexão Segura de Saída · HMAC-SHA256 <span class="help-tip help-tip-right" tabindex="0" data-tip="HMAC-SHA256: assinatura criptográfica que comprova que o comando ou resultado veio do seu sensor autorizado e não foi alterado no caminho.">?</span></span>
             </div>
             <p class="muted csp-off-25">
               Para escanear sua rede inteira <strong>direto da nuvem</strong> (estilo Nessus / NodeZero), rode o <strong>Red Probe</strong> 1 vez na rede interna ou use um scanner avulso:
@@ -255,7 +261,7 @@
 
           <section class="panel">
             <div class="panel-head">
-              <h2>Importar Nmap XML / Nuclei JSON (ou Lab Interno)</h2>
+              <h2>Importar Nmap XML / Nuclei JSON (ou Lab Interno) <span class="help-tip" tabindex="0" data-tip="Nmap é o scanner clássico de portas e serviços de rede; Nuclei é um scanner automatizado que testa milhares de vulnerabilidades conhecidas via templates.">?</span></h2>
               <button id="btn-internal-sample" class="ai-btn" type="button">⚡ Testar Lab Rede Interna (Nmap)</button>
             </div>
             <div class="btn-row">
@@ -277,8 +283,8 @@
         <div class="grid-2">
           <section class="panel">
             <div class="panel-head">
-              <h2>Pentest Web / API &amp; Superfície JS (DAST)</h2>
-              <span class="badge sev-critical">Anti-SSRF · Inspeção JS · RoE</span>
+              <h2>Pentest Web / API &amp; Superfície JS (DAST) <span class="help-tip" tabindex="0" data-tip="DAST (Dynamic Application Security Testing): teste de caixa-preta na aplicação rodando ao vivo, procurando falhas de cabeçalhos, cookies, exposição de arquivos e JavaScript inseguro.">?</span></h2>
+              <span class="badge sev-critical">Anti-SSRF · Inspeção JS · RoE <span class="help-tip help-tip-right" tabindex="0" data-tip="Anti-SSRF impede que o scanner seja enganado para acessar servidores internos ou metadados secretos da nuvem fora do alvo autorizado.">?</span></span>
             </div>
             <div class="btn-row">
               <input id="dast-url" class="input" type="text" placeholder="https://crusader-soc.crusader-ciber.workers.dev/ (ou qualquer URL pública)" />
@@ -301,7 +307,7 @@
 
           <section class="panel">
             <div class="panel-head">
-              <h2>Auditor de Segurança JWT / API Auth (OWASP API2)</h2>
+              <h2>Auditor de Segurança JWT / API Auth (OWASP API2) <span class="help-tip" tabindex="0" data-tip="JWT (JSON Web Token) é o crachá digital usado por APIs para autenticar usuários. O auditor checa falhas clássicas (algoritmo 'none', token sem validade ou dados sensíveis expostos).">?</span></h2>
               <button id="btn-jwt-sample" class="ghost" type="button">Exemplo JWT Vulnerável</button>
             </div>
             <textarea id="jwt-input" class="code-textarea" placeholder="Cole um token JWT (eyJhbGciOi...) para auditar alg=none, ausência de exp, kid injection, jku/x5u e vazamento de PII/segredos no payload..."></textarea>
@@ -316,7 +322,7 @@
       <div id="pane-sast" class="view-pane">
         <section class="panel">
           <div class="panel-head">
-            <h2>Análise de Código, Segredos &amp; Dependências (SAST / SCA OSV.dev)</h2>
+            <h2>Análise de Código, Segredos &amp; Dependências (SAST / SCA OSV.dev) <span class="help-tip" tabindex="0" data-tip="SAST analisa o código-fonte em busca de falhas e senhas esquecidas; SCA (via base OSV.dev do Google) checa se bibliotecas terceiras possuem vulnerabilidades conhecidas (CVEs).">?</span></h2>
             <span class="badge sev-ai">17 Regras · OSV.dev · DeepSeek Patch</span>
           </div>
           <div class="btn-row">
@@ -340,7 +346,7 @@
               <button id="btn-aiaudit-sample" class="ghost" type="button">Carregar Exemplo MCP Vulnerável</button>
             </div>
             <p class="muted csp-off-13">
-              Detecta <strong>Excessive Agency</strong> (tools sem HITL), credenciais hardcoded em <code>mcp.json</code>, transporte sem TLS, pacotes <code>npx</code> sem versão pinada, falta de fronteira anti-Prompt Injection e risco de <em>Denial of Wallet</em> (OWASP LLM/Agentic · MITRE ATLAS · ISO 42001).
+              Detecta <strong>Excessive Agency</strong> <span class="help-tip" tabindex="0" data-tip="Excessive Agency (OWASP LLM06): quando um agente de IA recebe permissões exageradas (deletar dados, enviar e-mails, rodar comandos) sem exigir aprovação humana (HITL).">?</span> (tools sem HITL), credenciais hardcoded em <code>mcp.json</code>, transporte sem TLS, pacotes <code>npx</code> sem versão pinada, falta de fronteira anti-Prompt Injection e risco de <em>Denial of Wallet</em> <span class="help-tip" tabindex="0" data-tip="Denial of Wallet: ataque em que alguém sobrecarrega um endpoint de IA sem limite de taxa (Rate Limit) para explodir a conta de tokens/nuvem da empresa.">?</span> (OWASP LLM/Agentic · MITRE ATLAS · ISO 42001).
             </p>
             <input id="aiaudit-name" class="input" type="text" value="mcp-agent-prod" placeholder="Nome do Agente ou Servidor MCP" />
             <textarea id="aiaudit-config" class="code-textarea" placeholder='Cole aqui seu mcp.json, manifest de tools do agente ou config de AI Gateway...'></textarea>
@@ -391,7 +397,7 @@
       <div id="pane-purple" class="view-pane">
         <section class="panel">
           <div class="panel-head">
-            <h2>Matriz Purple Team · Eficácia Red × Blue (MITRE ATT&amp;CK &amp; ATLAS)</h2>
+            <h2>Matriz Purple Team · Eficácia Red × Blue (MITRE ATT&amp;CK &amp; ATLAS) <span class="help-tip" tabindex="0" data-tip="Purple Team cruza ataques simulados do Red Team (Offence) com alertas reais do Blue Team (SOC) usando os mapas MITRE ATT&amp;CK (TI tradicional) e MITRE ATLAS (IA), medindo o que foi detectado.">?</span></h2>
             <div class="btn-row">
               <span id="purple-bridge-badge" class="badge sev-ai">SOC_SVC: --</span>
               <button id="btn-refresh-purple" class="primary" type="button">↻ Atualizar Matriz</button>
@@ -408,7 +414,7 @@
       <!-- ==================== LAUDO UNIFICADO EVIDENCE-FIRST (SEMPRE ACESSÍVEL) ==================== -->
       <section id="sec-report" class="panel">
         <div class="panel-head">
-          <h2>Relatório Evidence-First &amp; Purple Team → Crusader SOC GRC</h2>
+          <h2>Relatório Evidence-First &amp; Purple Team → Crusader SOC GRC <span class="help-tip" tabindex="0" data-tip="Evidence-First: nenhuma vulnerabilidade entra no laudo sem prova técnica concreta (cabeçalho, resposta, linha de código ou banner) para evitar falsos positivos.">?</span></h2>
           <div class="btn-row">
             <div id="pentest-score-box" class="chip-row"></div>
             <button id="btn-clear-report" class="ghost" type="button">Limpar Laudo</button>
@@ -451,7 +457,7 @@
         <h2>🔐 Crusader Offence · Acesso Zero Trust</h2>
         <span class="badge sev-critical">PRODUÇÃO</span>
       </div>
-      <p class="muted csp-off-41">Ambiente blindado em modo <code>production</code>. Informe seu e-mail, a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) e, opcionalmente, seu código <strong>2FA (TOTP)</strong>.</p>
+      <p class="muted csp-off-41">Ambiente blindado em modo <code>production</code>. Informe seu e-mail, a <strong>Chave de Operador</strong> (<code>OPERATOR_ACCESS_KEY</code>) e, opcionalmente, seu código <strong>2FA (TOTP)</strong> <span class="help-tip" tabindex="0" data-tip="2FA TOTP (Time-based One-Time Password): código temporário de 6 dígitos que muda a cada 30 segundos em apps como Google Authenticator ou Microsoft Authenticator.">?</span>.</p>
       <div class="csp-off-42">
         <input id="login-email" class="input" type="email" placeholder="operador@suaempresa.com" autocomplete="username" required />
         <input id="login-key" class="input mono" type="password" placeholder="Cole sua OPERATOR_ACCESS_KEY" autocomplete="current-password" required />
